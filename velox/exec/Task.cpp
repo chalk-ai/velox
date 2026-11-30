@@ -526,6 +526,7 @@ Task::~Task() {
   CLEAR(splitsStates_.clear());
   CLEAR(drivers_.clear());
   CLEAR(driverFactories_.clear());
+  CLEAR(planNodesById_.clear());
   CLEAR(onError_ = [](std::exception_ptr) {});
   CLEAR(exchangeClientByPlanNode_.clear());
   CLEAR(exchangeClients_.clear());
@@ -584,6 +585,7 @@ void Task::init(std::optional<common::SpillDiskOptions>&& spillDiskOpts) {
       &driverFactories_,
       queryCtx_->queryConfig(),
       /*maxDrivers=*/1);
+  indexPlanNodesLocked();
   exchangeClients_.resize(driverFactories_.size());
 
   // In Task::next() we always assume ungrouped execution.
@@ -817,14 +819,19 @@ velox::memory::MemoryPool* Task::getOrAddNodePool(
 }
 
 core::PlanNodePtr Task::findPlanNode(const core::PlanNodeId& planNodeId) const {
+  const auto it = planNodesById_.find(planNodeId);
+  return it == planNodesById_.end() ? nullptr : it->second;
+}
+
+void Task::indexPlanNodesLocked() {
+  VELOX_CHECK(planNodesById_.empty());
   for (const auto& factory : driverFactories_) {
     for (const auto& planNode : factory->planNodes) {
-      if (planNode->id() == planNodeId) {
-        return planNode;
-      }
+      // emplace keeps the first factory's node, as a scan in factory order
+      // would find.
+      planNodesById_.emplace(planNode->id(), planNode);
     }
   }
-  return nullptr;
 }
 
 memory::MemoryPool* Task::getOrAddCustomNodePool(
@@ -1293,6 +1300,7 @@ void Task::createDriverFactoriesLocked(uint32_t maxDrivers) {
       &driverFactories_,
       queryCtx_->queryConfig(),
       maxDrivers);
+  indexPlanNodesLocked();
 
   // Calculates total number of drivers and create pipeline stats.
   for (auto& factory : driverFactories_) {

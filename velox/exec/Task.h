@@ -1017,6 +1017,10 @@ class Task : public std::enable_shared_from_this<Task> {
   // Returns the plan node 'planNodeId' from any driver factory, or nullptr.
   core::PlanNodePtr findPlanNode(const core::PlanNodeId& planNodeId) const;
 
+  // Fills 'planNodesById_' from 'driverFactories_'. Called once the factories
+  // are created; their plan nodes do not change afterwards.
+  void indexPlanNodesLocked();
+
   // Similar to getOrAddNodePool but creates the memory pool instance for a hash
   // join plan node. If 'splitGroupId' is not kUngroupedGroupId, it specifies
   // the split group id under the grouped execution mode.
@@ -1433,6 +1437,10 @@ class Task : public std::enable_shared_from_this<Task> {
   std::function<void(std::exception_ptr)> onError_;
 
   std::vector<std::unique_ptr<DriverFactory>> driverFactories_;
+  // The plan nodes of 'driverFactories_' by id, so that findPlanNode() does
+  // not rescan every factory for each node pool. For an id in several
+  // factories, the first factory's node is kept.
+  std::unordered_map<core::PlanNodeId, core::PlanNodePtr> planNodesById_;
   std::vector<std::shared_ptr<Driver>> drivers_;
   std::unordered_map<core::PlanNodeId, uint32_t> numDriversPerLeafNode_;
 
