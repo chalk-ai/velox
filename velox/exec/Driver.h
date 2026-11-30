@@ -415,6 +415,8 @@ class Driver : public std::enable_shared_from_this<Driver> {
 
   /// Returns true if the task has a pending pause request, or if this driver is
   /// running on thread and has exceeded the cpu time slice limit if set.
+  /// Operators call this to return early from long loops; the driver loop then
+  /// stops through Task::shouldStop().
   bool shouldYield() const;
 
   /// Inline function to check if operator batch size stats are enabled.
@@ -595,6 +597,9 @@ class Driver : public std::enable_shared_from_this<Driver> {
 
   // Invoked to record the driver cpu yield count.
   static void recordYieldCount();
+
+  // Returns true if this driver has exceeded the cpu time slice limit if set.
+  bool cpuSliceExceeded() const;
 
   void init(
       std::unique_ptr<DriverCtx> driverCtx,
