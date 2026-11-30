@@ -1014,6 +1014,20 @@ class Task : public std::enable_shared_from_this<Task> {
   // PlanNodeTranslator can supply its reclaimer (toNodeReclaimer()).
   memory::MemoryPool* getOrAddNodePool(const core::PlanNodeId& planNodeId);
 
+  // Returns true if 'planNodeId' has a custom join bridge in 'splitGroupId',
+  // or in the ungrouped state, where a bridge between grouped and ungrouped
+  // pipelines lives.
+  bool hasCustomJoinBridgeLocked(
+      uint32_t splitGroupId,
+      const core::PlanNodeId& planNodeId) const;
+
+  // Like getOrAddJoinNodePool(), for a plan node with a custom join bridge:
+  // one pool per split group, whose reclaimer a registered PlanNodeTranslator
+  // can supply for that split group (toNodeReclaimer()).
+  memory::MemoryPool* getOrAddCustomJoinBridgeNodePool(
+      const core::PlanNodeId& planNodeId,
+      uint32_t splitGroupId);
+
   // Returns the plan node 'planNodeId' from any driver factory, or nullptr.
   core::PlanNodePtr findPlanNode(const core::PlanNodeId& planNodeId) const;
 

@@ -803,7 +803,7 @@ velox::memory::MemoryPool* Task::getOrAddNodePool(
       createNodeReclaimer([&]() -> std::unique_ptr<memory::MemoryReclaimer> {
         if (auto planNode = findPlanNode(planNodeId)) {
           if (auto reclaimer = Operator::nodeReclaimerFromPlanNode(
-                  planNode, shared_from_this())) {
+                  planNode, shared_from_this(), kUngroupedGroupId)) {
             return reclaimer;
           }
         }
@@ -814,6 +814,52 @@ velox::memory::MemoryPool* Task::getOrAddNodePool(
   nodePools_[planNodeId] = nodePool;
   for (const auto& [tag, _] : queryCtx_->customPools()) {
     getOrAddCustomNodePool(tag, planNodeId);
+  }
+  return nodePool;
+}
+
+bool Task::hasCustomJoinBridgeLocked(
+    uint32_t splitGroupId,
+    const core::PlanNodeId& planNodeId) const {
+  for (const auto groupId : {splitGroupId, kUngroupedGroupId}) {
+    const auto it = splitGroupStates_.find(groupId);
+    if (it != splitGroupStates_.end() &&
+        it->second.customBridges.count(planNodeId) == 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+memory::MemoryPool* Task::getOrAddCustomJoinBridgeNodePool(
+    const core::PlanNodeId& planNodeId,
+    uint32_t splitGroupId) {
+  // Keyed like getOrAddJoinNodePool(), so that ungrouped execution keeps one
+  // pool named after the plan node.
+  const std::string nodeId = splitGroupId == kUngroupedGroupId
+      ? planNodeId
+      : fmt::format("{}[{}]", planNodeId, splitGroupId);
+  if (const auto it = nodePools_.find(nodeId); it != nodePools_.end()) {
+    return it->second;
+  }
+  childPools_.push_back(pool_->addAggregateChild(
+      fmt::format("node.{}", nodeId),
+      createNodeReclaimer([&]() -> std::unique_ptr<memory::MemoryReclaimer> {
+        // addCustomJoinBridgesLocked() found the plan node to create the
+        // bridge, so it exists.
+        auto planNode = findPlanNode(planNodeId);
+        VELOX_CHECK_NOT_NULL(planNode);
+        if (auto reclaimer = Operator::nodeReclaimerFromPlanNode(
+                planNode, shared_from_this(), splitGroupId)) {
+          return reclaimer;
+        }
+        return exec::ParallelMemoryReclaimer::create(
+            queryCtx_->spillExecutor());
+      })));
+  auto* nodePool = childPools_.back().get();
+  nodePools_[nodeId] = nodePool;
+  for (const auto& [tag, _] : queryCtx_->customPools()) {
+    getOrAddCustomJoinNodePool(tag, planNodeId, splitGroupId);
   }
   return nodePool;
 }
@@ -915,7 +961,8 @@ memory::MemoryPool* Task::addCustomOperatorPool(
     uint32_t driverId,
     const std::string& operatorType) {
   memory::MemoryPool* nodePool;
-  if (isHashJoinOperator(operatorType)) {
+  if (isHashJoinOperator(operatorType) ||
+      hasCustomJoinBridgeLocked(splitGroupId, planNodeId)) {
     nodePool = getOrAddCustomJoinNodePool(tag, planNodeId, splitGroupId);
   } else {
     nodePool = getOrAddCustomNodePool(tag, planNodeId);
@@ -993,6 +1040,8 @@ velox::memory::MemoryPool* Task::addOperatorPool(
   velox::memory::MemoryPool* nodePool;
   if (isHashJoinOperator(operatorType)) {
     nodePool = getOrAddJoinNodePool(planNodeId, splitGroupId);
+  } else if (hasCustomJoinBridgeLocked(splitGroupId, planNodeId)) {
+    nodePool = getOrAddCustomJoinBridgeNodePool(planNodeId, splitGroupId);
   } else {
     nodePool = getOrAddNodePool(planNodeId);
   }

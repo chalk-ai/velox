@@ -253,9 +253,10 @@ void Operator::unregisterAllOperators() {
 // static
 std::unique_ptr<memory::MemoryReclaimer> Operator::nodeReclaimerFromPlanNode(
     const core::PlanNodePtr& planNode,
-    const std::shared_ptr<Task>& task) {
+    const std::shared_ptr<Task>& task,
+    uint32_t splitGroupId) {
   for (auto& translator : translators()) {
-    auto reclaimer = translator->toNodeReclaimer(planNode, task);
+    auto reclaimer = translator->toNodeReclaimer(planNode, task, splitGroupId);
     if (reclaimer) {
       return reclaimer;
     }
