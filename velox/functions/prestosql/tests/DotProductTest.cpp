@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "velox/common/base/tests/GTestUtils.h"
@@ -331,6 +333,43 @@ TEST_F(DotProductTest, mapNullValues) {
   // Key 1: 10*3 = 30, Key 2: null*4 = 0 (null treated as zero)
   auto expected = makeFlatVector<int64_t>({30});
   assertEqualVectors(expected, result);
+}
+
+TEST_F(DotProductTest, mapVarcharKeyLengths) {
+  // Keys at and around the 12-byte inline limit, empty keys, and long keys,
+  // with the same keys on both sides in different orders and some keys on one
+  // side only.
+  const std::vector<std::string> keys = {
+      "",
+      "a",
+      "ab",
+      "abcdefghijk",
+      "abcdefghijkl",
+      "abcdefghijklm",
+      "abcdefghijkl2",
+      "a_considerably_longer_key_than_twelve_bytes",
+      "a_considerably_longer_key_than_twelve_bytez"};
+  using Entries = std::vector<std::pair<StringView, std::optional<double>>>;
+  Entries a;
+  Entries b;
+  double expected = 0;
+  for (size_t i = 0; i < keys.size(); ++i) {
+    a.emplace_back(StringView(keys[i]), 1.0 + i);
+  }
+  for (size_t i = keys.size(); i-- > 0;) {
+    // Skip one key so that it is present on one side only.
+    if (i == 4) {
+      continue;
+    }
+    b.emplace_back(StringView(keys[i]), 0.5 * (i + 1));
+    expected += (1.0 + i) * 0.5 * (i + 1);
+  }
+  auto result = evaluate(
+      "dot_product(c0, c1)",
+      makeRowVector(
+          {makeMapVector<StringView, double>({a, b}),
+           makeMapVector<StringView, double>({b, a})}));
+  assertEqualVectors(makeFlatVector<double>({expected, expected}), result);
 }
 
 TEST_F(DotProductTest, multipleRows) {
