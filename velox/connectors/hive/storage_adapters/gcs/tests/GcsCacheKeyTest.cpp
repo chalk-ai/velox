@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <fmt/format.h>
 #include <gtest/gtest.h>
 
 #include "velox/common/config/Config.h"
@@ -38,8 +39,10 @@ TEST(GcsCacheKeyTest, customCacheKey) {
       [=](std::shared_ptr<const config::ConfigBase> properties,
           std::string_view path) {
         EXPECT_EQ(path, kPath);
-        return properties ? properties->get<std::string>(kConfigKey, "")
-                          : std::string("first");
+        const auto credential = properties
+            ? properties->get<std::string>(kConfigKey, "")
+            : std::string("first");
+        return fmt::format("test-bucket-{}", credential);
       });
   // Repeat registration before the cache has any entries.
   registerGcsFileSystem();

@@ -32,11 +32,16 @@ class HiveConfig;
 namespace facebook::velox::filesystems {
 class GcsOAuthCredentialsProvider;
 
+/// Maps a connector config and a gs:// path to the key of the cached
+/// filesystem that serves it. Each cached filesystem is bound to one bucket and
+/// one set of credentials, so the key must include the path's bucket.
 using CacheKeyFn = std::function<
     std::string(std::shared_ptr<const config::ConfigBase>, std::string_view)>;
 
-// Pass a cache key function on the first registration to give connectors with
-// different credentials separate filesystem instances for the same bucket.
+/// Registers the GCS filesystem. Pass `cacheKeyFunc` to give connectors with
+/// different credentials separate filesystems for the same bucket; without it
+/// the key is the endpoint plus the bucket. Only the first call registers, so
+/// later calls, with or without a function, have no effect. Thread-safe.
 void registerGcsFileSystem(CacheKeyFn cacheKeyFunc = nullptr);
 
 using GcsOAuthCredentialsProviderFactory =
