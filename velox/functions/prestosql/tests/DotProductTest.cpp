@@ -372,6 +372,159 @@ TEST_F(DotProductTest, mapVarcharKeyLengths) {
   assertEqualVectors(makeFlatVector<double>({expected, expected}), result);
 }
 
+// The map overload reuses a lookup table across rows when one argument repeats.
+// These cases exercise every reuse and invalidation path against a brute-force
+// reference: repeated first arg, repeated second arg, a repeated side whose
+// first entry stays fixed while a later key or value changes, and both sides
+// repeating.
+namespace {
+using StrMap = std::vector<std::pair<std::string, std::optional<double>>>;
+
+double referenceDot(const StrMap& a, const StrMap& b) {
+  double sum = 0;
+  for (const auto& [ka, va] : a) {
+    if (!va.has_value()) {
+      continue;
+    }
+    for (const auto& [kb, vb] : b) {
+      if (ka == kb && vb.has_value()) {
+        sum += *va * *vb;
+      }
+    }
+  }
+  return sum;
+}
+} // namespace
+
+TEST_F(DotProductTest, mapRepeatedSideReuse) {
+  const StrMap repeated = {
+      {"a", 1.0},
+      {"b", 2.0},
+      {"c", 3.0},
+      {"d", std::nullopt},
+      {"a_key_longer_than_twelve_bytes", 4.0}};
+  const StrMap repeatedChangedValue = {{"a", 1.0}, {"b", 2.5}, {"c", 3.0}};
+  const StrMap repeatedChangedKey = {{"a", 1.0}, {"b", 2.0}, {"z", 3.0}};
+  const std::vector<StrMap> varying = {
+      {{"a", 10.0}, {"b", 20.0}, {"a_key_longer_than_twelve_bytes", 2.0}},
+      {{"c", 5.0}, {"d", 7.0}, {"q", 1.0}},
+      {},
+      {{"b", std::nullopt}, {"c", 4.0}},
+      {{"a", 1.0},
+       {"b", 1.0},
+       {"c", 1.0},
+       {"d", 1.0},
+       {"a_key_longer_than_twelve_bytes", 3.0}},
+      {{"z", 2.0}, {"a", -3.0}},
+  };
+
+  auto build = [&](const std::vector<StrMap>& rows) {
+    std::vector<std::optional<
+        std::vector<std::pair<StringView, std::optional<double>>>>>
+        v;
+    for (const auto& r : rows) {
+      v.emplace_back(
+          std::vector<std::pair<StringView, std::optional<double>>>{});
+      for (const auto& [k, x] : r) {
+        v.back()->emplace_back(StringView(k), x);
+      }
+    }
+    return makeNullableMapVector<StringView, double>(v);
+  };
+
+  auto check = [&](const std::vector<StrMap>& left,
+                   const std::vector<StrMap>& right) {
+    auto result = evaluate(
+        "dot_product(c0, c1)", makeRowVector({build(left), build(right)}));
+    std::vector<double> expected;
+    for (size_t i = 0; i < left.size(); ++i) {
+      expected.push_back(referenceDot(left[i], right[i]));
+    }
+    assertEqualVectors(makeFlatVector<double>(expected), result);
+  };
+
+  // Repeated first argument across rows.
+  check(std::vector<StrMap>(varying.size(), repeated), varying);
+  // Repeated second argument across rows.
+  check(varying, std::vector<StrMap>(varying.size(), repeated));
+  // Repeated side changes partway but keeps its first entry.
+  std::vector<StrMap> drifting = {
+      repeated,
+      repeated,
+      repeated,
+      repeatedChangedValue,
+      repeatedChangedValue,
+      repeatedChangedKey};
+  check(drifting, varying);
+  check(varying, drifting);
+  // Both sides repeat.
+  check(std::vector<StrMap>(4, repeated), std::vector<StrMap>(4, varying[0]));
+}
+
+TEST_F(DotProductTest, mapIntegerKeysRepeatedSide) {
+  // Repeated first argument, varying second argument, including a change in
+  // the repeated side partway through.
+  auto map1 = makeMapVector<int32_t, double>({
+      {{1, 1.0}, {2, 2.0}},
+      {{1, 1.0}, {2, 2.0}},
+      {{1, 1.0}, {2, 2.5}},
+      {{1, 1.0}, {2, 2.5}},
+  });
+  auto map2 = makeMapVector<int32_t, double>({
+      {{1, 3.0}, {2, 4.0}},
+      {{2, 5.0}},
+      {{1, 2.0}, {2, 2.0}},
+      {{3, 9.0}},
+  });
+  auto result = evaluate("dot_product(c0, c1)", makeRowVector({map1, map2}));
+  assertEqualVectors(makeFlatVector<double>({11.0, 10.0, 7.0, 0.0}), result);
+}
+
+TEST_F(DotProductTest, mapChangingContentSameShape) {
+  // The first argument keeps its size and first key while its values change on
+  // every row, and the second argument is smaller with a different first key
+  // each row. The first argument looks repeated without ever being identical,
+  // which exercises the backoff on wasted cache builds. The row count exceeds
+  // the backoff cap so that the cache is re-attempted several times.
+  constexpr int kRows = 1500;
+  using Entries = std::vector<std::pair<int32_t, std::optional<double>>>;
+  std::vector<Entries> left;
+  std::vector<Entries> right;
+  std::vector<double> expected;
+  for (int row = 0; row < kRows; ++row) {
+    Entries a;
+    for (int k = 0; k < 20; ++k) {
+      a.emplace_back(k, k == 0 ? 1.0 : row + k * 0.5);
+    }
+    Entries b = {{row % 20, 2.0}, {(row * 7 + 3) % 20, 3.0}, {100 + row, 4.0}};
+    double sum = 0;
+    for (const auto& [kb, vb] : b) {
+      for (const auto& [ka, va] : a) {
+        if (ka == kb) {
+          sum += *va * *vb;
+        }
+      }
+    }
+    left.push_back(std::move(a));
+    right.push_back(std::move(b));
+    expected.push_back(sum);
+  }
+  auto result = evaluate(
+      "dot_product(c0, c1)",
+      makeRowVector(
+          {makeMapVector<int32_t, double>(left),
+           makeMapVector<int32_t, double>(right)}));
+  assertEqualVectors(makeFlatVector<double>(expected), result);
+
+  // The same input, swapped, also exercises the second argument's cache.
+  auto swapped = evaluate(
+      "dot_product(c0, c1)",
+      makeRowVector(
+          {makeMapVector<int32_t, double>(right),
+           makeMapVector<int32_t, double>(left)}));
+  assertEqualVectors(makeFlatVector<double>(expected), swapped);
+}
+
 TEST_F(DotProductTest, multipleRows) {
   testDotProduct<int32_t>(
       {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 1, 1}},
