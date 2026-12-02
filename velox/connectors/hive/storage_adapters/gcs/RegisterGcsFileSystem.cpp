@@ -17,6 +17,8 @@
 #include "velox/connectors/hive/storage_adapters/gcs/RegisterGcsFileSystem.h"
 
 #ifdef VELOX_ENABLE_GCS
+#include <utility>
+
 #include "velox/common/config/Config.h"
 #include "velox/connectors/hive/HiveConfig.h"
 #include "velox/connectors/hive/storage_adapters/gcs/GcsFileSystem.h" // @manual
@@ -39,20 +41,26 @@ FileSystemMap& gcsFileSystems() {
 
 std::function<std::shared_ptr<
     FileSystem>(std::shared_ptr<const config::ConfigBase>, std::string_view)>
-gcsFileSystemGenerator() {
-  static auto filesystemGenerator =
-      [](std::shared_ptr<const config::ConfigBase> properties,
-         std::string_view filePath) {
+gcsFileSystemGenerator(CacheKeyFn cacheKeyFunc) {
+  auto filesystemGenerator =
+      [cacheKeyFunc = std::move(cacheKeyFunc)](
+          std::shared_ptr<const config::ConfigBase> properties,
+          std::string_view filePath) {
         const auto file = gcsPath(filePath);
         std::string bucket;
         std::string object;
         setBucketAndKeyFromGcsPath(file, bucket, object);
-        auto cacheKey = fmt::format(
-            "{}-{}",
-            properties->get<std::string>(
-                connector::hive::HiveConfig::kGcsEndpoint,
-                kGcsDefaultCacheKeyPrefix),
-            bucket);
+        std::string cacheKey;
+        if (cacheKeyFunc) {
+          cacheKey = cacheKeyFunc(properties, filePath);
+        } else {
+          const auto endpoint = properties
+              ? properties->get<std::string>(
+                    connector::hive::HiveConfig::kGcsEndpoint,
+                    kGcsDefaultCacheKeyPrefix)
+              : kGcsDefaultCacheKeyPrefix;
+          cacheKey = fmt::format("{}-{}", endpoint, bucket);
+        }
 
         // Check if an instance exists with a read lock (shared).
         auto fs = gcsFileSystems().withRLock(
@@ -110,11 +118,18 @@ std::unique_ptr<velox::dwio::common::FileSink> gcsWriteFileSinkGenerator(
 }
 #endif
 
-void registerGcsFileSystem() {
+void registerGcsFileSystem(CacheKeyFn cacheKeyFunc) {
 #ifdef VELOX_ENABLE_GCS
-  registerFileSystem(isGcsFile, gcsFileSystemGenerator());
-  dwio::common::FileSink::registerFactory(
-      std::function(gcsWriteFileSinkGenerator));
+  gcsFileSystems().withWLock([&](auto&) {
+    static bool registered = false;
+    if (!registered) {
+      registerFileSystem(
+          isGcsFile, gcsFileSystemGenerator(std::move(cacheKeyFunc)));
+      dwio::common::FileSink::registerFactory(
+          std::function(gcsWriteFileSinkGenerator));
+      registered = true;
+    }
+  });
 #endif
 }
 

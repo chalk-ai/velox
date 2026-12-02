@@ -1058,6 +1058,7 @@ cc_library(
         "velox/connectors/hive/storage_adapters/abfs/tests/AzureClientProviderFactoriesTest.cpp",
         "velox/connectors/hive/storage_adapters/abfs/tests/AzureClientProvidersTest.cpp",
         "velox/connectors/hive/storage_adapters/abfs/tests/DynamicSasTokenClientProviderTest.cpp",
+        "velox/connectors/hive/storage_adapters/gcs/tests/GcsCacheKeyTest.cpp",
         "velox/connectors/hive/storage_adapters/gcs/tests/GcsUtilTest.cpp",
         "velox/connectors/hive/storage_adapters/hdfs/tests/HdfsUtilTest.cpp",
         "velox/connectors/hive/storage_adapters/http/tests/HttpFileSystemRegistrationTest.cpp",
