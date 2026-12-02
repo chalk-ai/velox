@@ -19,6 +19,11 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+
+namespace facebook::velox::config {
+class ConfigBase;
+}
 
 namespace facebook::velox::connector::hive {
 class HiveConfig;
@@ -27,8 +32,12 @@ class HiveConfig;
 namespace facebook::velox::filesystems {
 class GcsOAuthCredentialsProvider;
 
-// Register the GCS filesystem.
-void registerGcsFileSystem();
+using CacheKeyFn = std::function<
+    std::string(std::shared_ptr<const config::ConfigBase>, std::string_view)>;
+
+// Pass a cache key function on the first registration to give connectors with
+// different credentials separate filesystem instances for the same bucket.
+void registerGcsFileSystem(CacheKeyFn cacheKeyFunc = nullptr);
 
 using GcsOAuthCredentialsProviderFactory =
     std::function<std::shared_ptr<GcsOAuthCredentialsProvider>(

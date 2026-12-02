@@ -30,6 +30,16 @@ target_link_libraries(
   GTest::gtest_main
 )
 
+add_executable(velox_gcs_cache_key_test GcsCacheKeyTest.cpp)
+add_test(velox_gcs_cache_key_test velox_gcs_cache_key_test)
+target_link_libraries(
+  velox_gcs_cache_key_test
+  velox_file
+  velox_gcs
+  velox_hive_config
+  GTest::gtest_main
+)
+
 add_executable(velox_gcs_insert_test GcsInsertTest.cpp)
 add_test(velox_gcs_insert_test velox_gcs_insert_test)
 target_link_libraries(
