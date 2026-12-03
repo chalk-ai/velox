@@ -16,6 +16,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
+#include <functional>
+#include <type_traits>
 
 #include <folly/CPortability.h>
 #include <folly/container/F14Map.h>
@@ -24,9 +27,29 @@
 #include "velox/functions/Macros.h"
 #include "velox/functions/lib/CheckedArithmetic.h"
 #include "velox/type/SimpleFunctionApi.h"
+#include "velox/type/StringView.h"
 #include "velox/vector/TypeAliases.h"
 
 namespace facebook::velox::functions {
+
+/// Hash for varchar-keyed lookup tables. Keys of at most 12 bytes (the inlined
+/// StringView case) are read as two 64-bit words and folded with one 128-bit
+/// multiply; longer keys use the default StringView hash.
+struct StringViewHasher {
+  size_t operator()(const StringView& key) const {
+    if (key.isInline()) {
+      // Inline strings are zero-padded, so the 16 raw bytes (size, prefix and
+      // inlined data) identify the contents.
+      uint64_t words[2];
+      std::memcpy(words, &key, sizeof(words));
+      const unsigned __int128 product =
+          static_cast<unsigned __int128>(words[0] ^ 0x9E3779B97F4A7C15ULL) *
+          (words[1] ^ 0xC2B2AE3D27D4EB4FULL);
+      return static_cast<size_t>(product) ^ static_cast<size_t>(product >> 64);
+    }
+    return std::hash<StringView>{}(key);
+  }
+};
 
 /// Computes the dot product of two arrays.
 /// The dot product is the sum of element-wise products of corresponding
@@ -95,7 +118,12 @@ struct MapDotProductFunction {
     const auto& smallMap = map1.size() <= map2.size() ? map1 : map2;
     const auto& largeMap = map1.size() <= map2.size() ? map2 : map1;
 
-    folly::F14FastMap<arg_type<K>, arg_type<V>> lookup;
+    // Integral keys keep the default hasher, which F14 treats as avalanching.
+    using Hasher = std::conditional_t<
+        std::is_same_v<K, Varchar>,
+        StringViewHasher,
+        folly::f14::DefaultHasher<arg_type<K>>>;
+    folly::F14FastMap<arg_type<K>, arg_type<V>, Hasher> lookup;
     lookup.reserve(smallMap.size());
     for (const auto& [key, val] : smallMap) {
       if (val.has_value()) {
