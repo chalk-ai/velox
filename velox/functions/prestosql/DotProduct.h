@@ -18,8 +18,6 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <string>
-#include <string_view>
 #include <type_traits>
 
 #include <folly/CPortability.h>
@@ -29,13 +27,14 @@
 #include "velox/functions/Macros.h"
 #include "velox/functions/lib/CheckedArithmetic.h"
 #include "velox/type/SimpleFunctionApi.h"
+#include "velox/type/StringView.h"
 #include "velox/vector/TypeAliases.h"
 
 namespace facebook::velox::functions {
 
 /// Hash for varchar-keyed lookup tables. Keys of at most 12 bytes (the inlined
 /// StringView case) are read as two 64-bit words and folded with one 128-bit
-/// multiply; longer keys fall back to the general string hash.
+/// multiply; longer keys use the default StringView hash.
 struct StringViewHasher {
   size_t operator()(const StringView& key) const {
     if (key.isInline()) {
@@ -48,8 +47,7 @@ struct StringViewHasher {
           (words[1] ^ 0xC2B2AE3D27D4EB4FULL);
       return static_cast<size_t>(product) ^ static_cast<size_t>(product >> 64);
     }
-    return std::hash<std::string_view>{}(
-        std::string_view(key.data(), key.size()));
+    return std::hash<StringView>{}(key);
   }
 };
 
