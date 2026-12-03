@@ -38,6 +38,11 @@ class ParquetConfig {
   static constexpr std::string_view kWriterSerdeDictionaryDisabledColumns =
       "parquet.writer.dictionary.disabled.columns";
 
+  /// Comma-separated top-level columns whose dictionary vectors are
+  /// flattened before Arrow export. Parquet encoding settings still apply.
+  static constexpr std::string_view kWriterSerdeFlattenDictionaryColumns =
+      "parquet.writer.flatten.dictionary.columns";
+
   VELOX_FORMAT_CONFIG(
       kBloomFilterPruningEnabledSession,
       kBloomFilterPruningEnabled,

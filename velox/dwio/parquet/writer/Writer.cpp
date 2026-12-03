@@ -494,6 +494,21 @@ Writer::Writer(
       schema_(std::move(schema)) {
   const auto& parquetWriterOptions = getFormatOptions(options);
   validateSchemaRecursive(schema_, parquetWriterOptions.parquetFieldIds);
+  if (const auto it = options.serdeParameters.find(
+          std::string(ParquetConfig::kWriterSerdeFlattenDictionaryColumns));
+      it != options.serdeParameters.end()) {
+    flattenDictionaryColumns_.resize(schema_->size());
+    std::vector<std::string_view> columns;
+    folly::split(',', it->second, columns, /*ignoreEmpty=*/true);
+    for (const auto column : columns) {
+      const auto name = folly::trimWhitespace(column);
+      if (!name.empty()) {
+        if (const auto index = schema_->getChildIdxIfExists(name.str())) {
+          flattenDictionaryColumns_[*index] = true;
+        }
+      }
+    }
+  }
   auto parquetWriteTimestampUnit =
       parquetWriterOptions.parquetWriteTimestampUnit;
   if (const auto serdeTimestampUnitIt = options.serdeParameters.find(
@@ -819,14 +834,16 @@ VectorPtr Writer::flattenIfNeeded(const VectorPtr& data) const {
     anyLoaded |= children.back().get() != child.get();
   }
 
-  // Decide per-column whether it must be flattened before Arrow export. A
-  // column is flattened when childNeedsFlatten() requires it, or when the
-  // cached schema from an earlier batch expects a non-dictionary type but the
-  // current column is dictionary-encoded (the encoding changed across batches).
+  // Decide per-column whether the write policy, the vector layout, or the
+  // cached Arrow schema requires dense export.
   std::vector<bool> needsFlatten(children.size(), false);
   bool anyNeedsFlatten = false;
   for (size_t i = 0; i < children.size(); ++i) {
-    bool flatten = childNeedsFlatten(children[i]);
+    // Use dense export from the first batch for configured dictionaries so
+    // the Parquet encoder builds its dictionary from the rows being written.
+    bool flatten = childNeedsFlatten(children[i]) ||
+        (!flattenDictionaryColumns_.empty() && flattenDictionaryColumns_[i] &&
+         children[i]->encoding() == VectorEncoding::Simple::DICTIONARY);
     // Schema consistency: if the schema is already cached and expects a
     // non-dictionary type for this column, flatten any dictionary vector to
     // avoid import errors from schema/data encoding mismatch across batches.
