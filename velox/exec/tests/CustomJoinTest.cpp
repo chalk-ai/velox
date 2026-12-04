@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "velox/exec/JoinBridge.h"
+#include "velox/exec/MemoryReclaimer.h"
 #include "velox/exec/tests/utils/AssertQueryBuilder.h"
 #include "velox/exec/tests/utils/HiveConnectorTestBase.h"
 #include "velox/exec/tests/utils/PlanBuilder.h"
@@ -87,7 +88,15 @@ class CustomJoinBuild : public Operator {
             nullptr,
             operatorId,
             joinNode->id(),
-            "CustomJoinBuild") {}
+            "CustomJoinBuild"),
+        // Operators are constructed under the task lock.
+        joinBridge_(
+            std::dynamic_pointer_cast<CustomJoinBridge>(
+                operatorCtx_->task()->getCustomJoinBridgeLocked(
+                    driverCtx->splitGroupId,
+                    joinNode->id()))) {
+    VELOX_CHECK_NOT_NULL(joinBridge_);
+  }
 
   void addInput(RowVectorPtr input) override {
     auto inputSize = input->size();
@@ -132,11 +141,7 @@ class CustomJoinBuild : public Operator {
       promise.setValue();
     }
 
-    auto joinBridge = operatorCtx_->task()->getCustomJoinBridge(
-        operatorCtx_->driverCtx()->splitGroupId, planNodeId());
-    auto customJoinBridge =
-        std::dynamic_pointer_cast<CustomJoinBridge>(joinBridge);
-    customJoinBridge->setNumRows(std::make_optional(numRows_));
+    joinBridge_->setNumRows(std::make_optional(numRows_));
   }
 
   BlockingReason isBlocked(ContinueFuture* future) override {
@@ -153,6 +158,7 @@ class CustomJoinBuild : public Operator {
 
  private:
   int32_t numRows_ = 0;
+  const std::shared_ptr<CustomJoinBridge> joinBridge_;
 
   ContinueFuture future_{ContinueFuture::makeEmpty()};
 };
@@ -242,6 +248,26 @@ class CustomJoinProbe : public Operator {
   bool finished_{false};
 };
 
+// Priority of the custom join node's memory reclaimer, distinct from the
+// default.
+constexpr int32_t kCustomJoinReclaimerPriority = 7;
+
+// The reclaimer CustomJoinBridgeTranslator supplies for a custom join node's
+// memory pool. It keeps the bridge of the split group it was created for.
+class CustomJoinNodeReclaimer : public exec::MemoryReclaimer {
+ public:
+  explicit CustomJoinNodeReclaimer(std::shared_ptr<JoinBridge> bridge)
+      : exec::MemoryReclaimer(kCustomJoinReclaimerPriority),
+        bridge_(std::move(bridge)) {}
+
+  const std::shared_ptr<JoinBridge>& bridge() const {
+    return bridge_;
+  }
+
+ private:
+  const std::shared_ptr<JoinBridge> bridge_;
+};
+
 class CustomJoinBridgeTranslator : public Operator::PlanNodeTranslator {
   std::unique_ptr<Operator>
   toOperator(DriverCtx* ctx, int32_t id, const core::PlanNodePtr& node) {
@@ -264,6 +290,17 @@ class CustomJoinBridgeTranslator : public Operator::PlanNodeTranslator {
       return [joinNode](int32_t operatorId, DriverCtx* ctx) {
         return std::make_unique<CustomJoinBuild>(operatorId, ctx, joinNode);
       };
+    }
+    return nullptr;
+  }
+
+  std::unique_ptr<memory::MemoryReclaimer> toNodeReclaimer(
+      const core::PlanNodePtr& node,
+      const std::shared_ptr<Task>& task,
+      uint32_t splitGroupId) override {
+    if (std::dynamic_pointer_cast<const CustomJoinNode>(node)) {
+      return std::make_unique<CustomJoinNodeReclaimer>(
+          task->getCustomJoinBridgeLocked(splitGroupId, node->id()));
     }
     return nullptr;
   }
@@ -392,4 +429,147 @@ TEST_F(CustomJoinTest, mixedGroupedExecution) {
           .countResults();
 
   ASSERT_EQ(numRows, 160);
+}
+
+TEST_F(CustomJoinTest, nodeReclaimer) {
+  auto leftBatch = makeSimpleRowVector(100);
+  auto rightBatch = makeSimpleRowVector(10);
+  auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
+  auto rightNode =
+      PlanBuilder(planNodeIdGenerator).values({rightBatch}).planNode();
+  core::PlanNodeId joinNodeId;
+  core::PlanNodeId projectNodeId;
+  auto plan = PlanBuilder(planNodeIdGenerator)
+                  .values({leftBatch})
+                  .addNode([&](std::string id, core::PlanNodePtr input) {
+                    joinNodeId = id;
+                    return std::make_shared<CustomJoinNode>(
+                        id, std::move(input), std::move(rightNode));
+                  })
+                  .project({"c0"})
+                  .capturePlanNodeId(projectNodeId)
+                  .planNode();
+
+  std::shared_ptr<Task> task;
+  AssertQueryBuilder(plan).copyResults(pool(), task);
+
+  // The translator supplies the custom join node's reclaimer; other nodes keep
+  // the default.
+  std::optional<int32_t> joinPriority;
+  std::optional<int32_t> projectPriority;
+  task->pool()->visitChildren([&](memory::MemoryPool* child) {
+    if (child->name() == fmt::format("node.{}", joinNodeId)) {
+      joinPriority = child->reclaimer()->priority();
+    } else if (child->name() == fmt::format("node.{}", projectNodeId)) {
+      projectPriority = child->reclaimer()->priority();
+    }
+    return true;
+  });
+  ASSERT_EQ(joinPriority, kCustomJoinReclaimerPriority);
+  ASSERT_TRUE(projectPriority.has_value());
+  ASSERT_NE(projectPriority, kCustomJoinReclaimerPriority);
+}
+
+/// With grouped execution, a custom join node has a memory pool per split
+/// group, and the translator's reclaimer for each pool reaches that split
+/// group's bridge: its own when both join inputs are grouped, the ungrouped
+/// bridge when only the probe input is (mixed execution).
+TEST_F(CustomJoinTest, nodeReclaimerPerSplitGroup) {
+  auto rowType = ROW({"c0"}, {INTEGER()});
+  auto vectors = makeVectors(rowType, 4, 20);
+  auto filePath = TempFilePath::create();
+  writeToFile(filePath->getPath(), vectors);
+  constexpr int32_t kNumSplitGroups = 2;
+
+  for (const bool groupedBuild : {true, false}) {
+    SCOPED_TRACE(fmt::format("groupedBuild: {}", groupedBuild));
+    auto planNodeIdGenerator = std::make_shared<core::PlanNodeIdGenerator>();
+    core::PlanNodeId probeScanNodeId;
+    core::PlanNodeId buildScanNodeId;
+    core::PlanNodeId joinNodeId;
+    auto buildNode = PlanBuilder(planNodeIdGenerator, pool_.get())
+                         .tableScan(rowType)
+                         .capturePlanNodeId(buildScanNodeId)
+                         .planNode();
+    auto plan =
+        PlanBuilder(planNodeIdGenerator, pool_.get())
+            .tableScan(rowType)
+            .capturePlanNodeId(probeScanNodeId)
+            .addNode([&](const std::string& id, core::PlanNodePtr probeNode) {
+              joinNodeId = id;
+              return std::make_shared<CustomJoinNode>(
+                  id, std::move(probeNode), std::move(buildNode));
+            })
+            .planNode();
+
+    std::vector<Split> probeSplits;
+    std::vector<Split> buildSplits;
+    for (int32_t group = 0; group < kNumSplitGroups; ++group) {
+      probeSplits.emplace_back(
+          makeHiveConnectorSplit(filePath->getPath()), group);
+      if (groupedBuild) {
+        buildSplits.emplace_back(
+            makeHiveConnectorSplit(filePath->getPath()), group);
+      }
+    }
+    if (!groupedBuild) {
+      buildSplits.emplace_back(makeHiveConnectorSplit(filePath->getPath()));
+    }
+    std::unordered_set<core::PlanNodeId> groupedLeafNodeIds{probeScanNodeId};
+    if (groupedBuild) {
+      groupedLeafNodeIds.insert(buildScanNodeId);
+    }
+
+    std::shared_ptr<Task> task;
+    auto result = AssertQueryBuilder(plan)
+                      .splits(probeScanNodeId, std::move(probeSplits))
+                      .splits(buildScanNodeId, std::move(buildSplits))
+                      .executionStrategy(core::ExecutionStrategy::kGrouped)
+                      .groupedExecutionLeafNodeIds(groupedLeafNodeIds)
+                      .numSplitGroups(kNumSplitGroups)
+                      .numConcurrentSplitGroups(1)
+                      .copyResults(pool(), task);
+    // Each split group's probe reads 80 rows and emits at most the build count
+    // of 80.
+    ASSERT_EQ(result->size(), 80 * kNumSplitGroups);
+
+    std::vector<std::shared_ptr<JoinBridge>> groupBridges(kNumSplitGroups);
+    std::shared_ptr<JoinBridge> ungroupedBridge;
+    task->pool()->visitChildren([&](memory::MemoryPool* child) {
+      for (int32_t group = 0; group < kNumSplitGroups; ++group) {
+        if (child->name() == fmt::format("node.{}[{}]", joinNodeId, group)) {
+          auto* reclaimer =
+              dynamic_cast<CustomJoinNodeReclaimer*>(child->reclaimer());
+          EXPECT_NE(reclaimer, nullptr) << child->name();
+          if (reclaimer != nullptr) {
+            groupBridges[group] = reclaimer->bridge();
+          }
+        }
+      }
+      if (child->name() == fmt::format("node.{}", joinNodeId)) {
+        auto* reclaimer =
+            dynamic_cast<CustomJoinNodeReclaimer*>(child->reclaimer());
+        EXPECT_NE(reclaimer, nullptr) << child->name();
+        if (reclaimer != nullptr) {
+          ungroupedBridge = reclaimer->bridge();
+        }
+      }
+      return true;
+    });
+
+    for (int32_t group = 0; group < kNumSplitGroups; ++group) {
+      ASSERT_NE(groupBridges[group], nullptr) << "split group " << group;
+    }
+    if (groupedBuild) {
+      // Every operator runs grouped, so no ungrouped pool exists.
+      ASSERT_EQ(ungroupedBridge, nullptr);
+      ASSERT_NE(groupBridges[0], groupBridges[1]);
+    } else {
+      // The ungrouped build and every grouped probe share the ungrouped
+      // bridge.
+      ASSERT_NE(ungroupedBridge, nullptr);
+      ASSERT_EQ(groupBridges[0], ungroupedBridge);
+      ASSERT_EQ(groupBridges[1], ungroupedBridge);
+    }
+  }
 }
