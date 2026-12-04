@@ -1034,6 +1034,36 @@ TEST_F(ParquetWriterTest, preEpochInt96Timestamp) {
   }
 }
 
+TEST_F(ParquetWriterTest, schemaExportFailureReleasesInputBuffers) {
+  const auto baseline = pool()->usedBytes();
+  {
+    auto data = makeRowVector({makeFlatVector<int128_t>({1, 2, 3})});
+    ASSERT_GT(pool()->usedBytes(), baseline);
+    VELOX_ASSERT_THROW(
+        write(data, ParquetWriterOptions{}),
+        "Unable to map type 'HUGEINT' to ArrowSchema.");
+  }
+  EXPECT_EQ(pool()->usedBytes(), baseline);
+}
+
+TEST_F(ParquetWriterTest, arrowExportOwnershipAcrossBatches) {
+  dwio::common::WriterOptions options;
+  options.memoryPool = rootPool_.get();
+  const auto baseline = pool()->usedBytes();
+  auto* sink = write(
+      {makeRowVector({makeFlatVector<int64_t>({1, 2})}),
+       makeRowVector({makeFlatVector<int64_t>({3, 4})})},
+      options,
+      ParquetWriterOptions{});
+  EXPECT_EQ(pool()->usedBytes(), baseline);
+
+  auto expected = makeRowVector({makeFlatVector<int64_t>({1, 2, 3, 4})});
+  auto reader = createReaderInMemory(*sink);
+  auto rowReader = createRowReaderFromReader(*reader, expected->rowType());
+  assertReadWithReaderAndExpected(
+      expected->rowType(), *rowReader, expected, *leafPool_);
+}
+
 TEST_F(ParquetWriterTest, writerMagic) {
   const auto data = makeRowVector(
       {makeFlatVector<int32_t>(20'000, [](auto row) { return row; })});
