@@ -1554,6 +1554,62 @@ DEBUG_ONLY_TEST_F(DriverTest, nonReclaimableSection) {
   ASSERT_NO_THROW(AssertQueryBuilder(plan).copyResults(pool()));
 }
 
+// A pause that arrives after the driver loop's Task::shouldStop() check must
+// still surface as kPause, which serial execution waits on, rather than kYield,
+// which serial execution rejects.
+DEBUG_ONLY_TEST_F(DriverTest, serialPauseBetweenStopAndYieldChecks) {
+  const int numBatches = 3;
+  std::vector<RowVectorPtr> batches;
+  for (int i = 0; i < numBatches; ++i) {
+    batches.push_back(
+        makeRowVector({"c0"}, {makeFlatVector<int32_t>({1, 2, 3})}));
+  }
+
+  std::atomic_bool pauseInjected{false};
+  SCOPED_TESTVALUE_SET(
+      "facebook::velox::exec::Driver::runInternal::cpuSliceCheck",
+      std::function<void(Driver*)>([&](Driver* driver) {
+        if (!pauseInjected.exchange(true)) {
+          // Not waited on: the pause completes only once this driver goes off
+          // thread.
+          driver->task()->requestPause();
+        }
+      }));
+
+  auto fragment = PlanBuilder().values(batches).planFragment();
+  auto task = Task::create(
+      "t0",
+      fragment,
+      0,
+      // No executor: Task::resume() would otherwise enqueue the serial driver.
+      core::QueryCtx::create(),
+      Task::ExecutionMode::kSerial,
+      exec::Consumer{});
+
+  vector_size_t numRows = 0;
+  int numPauseWaits = 0;
+  for (;;) {
+    ContinueFuture future = ContinueFuture::makeEmpty();
+    auto result = task->next(&future);
+    if (result != nullptr) {
+      numRows += result->size();
+      continue;
+    }
+    if (!future.valid()) {
+      break;
+    }
+    // The only thing a Values-only serial task waits on is the pause.
+    ++numPauseWaits;
+    ASSERT_FALSE(future.isReady());
+    Task::resume(task);
+    ASSERT_TRUE(std::move(future).wait(std::chrono::seconds(10)));
+  }
+  ASSERT_TRUE(pauseInjected);
+  ASSERT_EQ(numPauseWaits, 1);
+  ASSERT_EQ(numRows, numBatches * 3);
+  ASSERT_TRUE(waitForTaskCompletion(task.get(), 600'000'000));
+}
+
 DEBUG_ONLY_TEST_F(DriverTest, driverCpuTimeSlicingCheck) {
   const int numBatches = 3;
   std::vector<RowVectorPtr> batches;

@@ -250,6 +250,20 @@ void Operator::unregisterAllOperators() {
   translators().clear();
 }
 
+// static
+std::unique_ptr<memory::MemoryReclaimer> Operator::nodeReclaimerFromPlanNode(
+    const core::PlanNodePtr& planNode,
+    const std::shared_ptr<Task>& task,
+    uint32_t splitGroupId) {
+  for (auto& translator : translators()) {
+    auto reclaimer = translator->toNodeReclaimer(planNode, task, splitGroupId);
+    if (reclaimer) {
+      return reclaimer;
+    }
+  }
+  return nullptr;
+}
+
 std::optional<uint32_t> Operator::maxDrivers(
     const core::PlanNodePtr& planNode) {
   for (auto& translator : translators()) {

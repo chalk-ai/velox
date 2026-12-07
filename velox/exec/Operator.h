@@ -160,6 +160,25 @@ class Operator : public BaseRuntimeStatWriter {
         const core::PlanNodePtr& /* node */) {
       return std::nullopt;
     }
+
+    /// Returns the memory reclaimer for the memory pool that holds the memory
+    /// pools of the plan node's operators in 'task' and 'splitGroupId'.
+    /// Returns nullptr if the plan node cannot be handled by this factory, or
+    /// to use the default. Like Velox's hash join, a plan node with a custom
+    /// join bridge has one memory pool per split group, because each split
+    /// group has its own bridge, and this is called for each. A grouped
+    /// operator of a node whose bridge is ungrouped (mixed execution) passes
+    /// its own group, and Task::getCustomJoinBridgeLocked() resolves it to the
+    /// ungrouped bridge. Other plan nodes have one memory pool, and
+    /// 'splitGroupId' is kUngroupedGroupId. 'task' calls this while it holds
+    /// its lock, when it first creates the memory pool for one of the node's
+    /// operators; the node's bridges exist by then.
+    virtual std::unique_ptr<memory::MemoryReclaimer> toNodeReclaimer(
+        const core::PlanNodePtr& /* node */,
+        const std::shared_ptr<Task>& /* task */,
+        uint32_t /* splitGroupId */) {
+      return nullptr;
+    }
   };
 
   /// The name for background cpu time metric if operator has background cpu
@@ -480,6 +499,14 @@ class Operator : public BaseRuntimeStatWriter {
   /// Calls `maxDrivers` on all the registered PlanNodeTranslators and returns
   /// the first one that is not std::nullopt or std::nullopt otherwise.
   static std::optional<uint32_t> maxDrivers(const core::PlanNodePtr& planNode);
+
+  /// Calls all the registered PlanNodeTranslators on 'planNode' and returns the
+  /// result of the first one that returns non-nullptr or nullptr if all return
+  /// nullptr.
+  static std::unique_ptr<memory::MemoryReclaimer> nodeReclaimerFromPlanNode(
+      const core::PlanNodePtr& planNode,
+      const std::shared_ptr<Task>& task,
+      uint32_t splitGroupId);
 
   /// The scoped objects to mark an operator is under non-reclaimable execution
   /// section or not. This prevents the memory arbitrator from reclaiming memory

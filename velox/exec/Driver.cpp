@@ -519,10 +519,14 @@ CpuWallTiming Driver::processLazyIoStats(
 }
 
 bool Driver::shouldYield() const {
-  if (cpuSliceMs_ == 0) {
-    return false;
-  }
-  return execTimeMs() >= cpuSliceMs_;
+  // A pending pause (e.g. memory arbitration) waits for every running driver to
+  // go off thread, so long operator loops must return even without time
+  // slicing.
+  return task()->pauseRequested() || cpuSliceExceeded();
+}
+
+bool Driver::cpuSliceExceeded() const {
+  return cpuSliceMs_ != 0 && execTimeMs() >= cpuSliceMs_;
 }
 
 bool Driver::checkUnderArbitration(ContinueFuture* future) {
@@ -629,7 +633,12 @@ StopReason Driver::runInternal(
           return stop;
         }
 
-        if (FOLLY_UNLIKELY(shouldYield())) {
+        // Checks only the time slice: a pause that lands after shouldStop()
+        // must surface as kPause on the next check, since serial execution
+        // waits on kPause but rejects kYield.
+        TestValue::adjust(
+            "facebook::velox::exec::Driver::runInternal::cpuSliceCheck", this);
+        if (FOLLY_UNLIKELY(cpuSliceExceeded())) {
           recordYieldCount();
           guard.notThrown();
           return StopReason::kYield;

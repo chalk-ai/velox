@@ -687,6 +687,13 @@ class Task : public std::enable_shared_from_this<Task> {
       uint32_t splitGroupId,
       const core::PlanNodeId& planNodeId);
 
+  /// Same as getCustomJoinBridge() for a caller that holds the task lock, such
+  /// as an operator constructor that registers with its bridge before the
+  /// bridge starts.
+  std::shared_ptr<JoinBridge> getCustomJoinBridgeLocked(
+      uint32_t splitGroupId,
+      const core::PlanNodeId& planNodeId);
+
   /// Transitions this to kFinished state if all Drivers are
   /// finished. Otherwise sets a flag so that the last Driver to finish
   /// will transition the state.
@@ -1003,8 +1010,30 @@ class Task : public std::enable_shared_from_this<Task> {
   memory::MemoryPool* getOrAddSharedOperatorPool();
 
   // Creates new instance of memory pool for a plan node, stores it in the task
-  // to ensure lifetime and returns a raw pointer.
+  // to ensure lifetime and returns a raw pointer. A registered
+  // PlanNodeTranslator can supply its reclaimer (toNodeReclaimer()).
   memory::MemoryPool* getOrAddNodePool(const core::PlanNodeId& planNodeId);
+
+  // Returns true if 'planNodeId' has a custom join bridge in 'splitGroupId',
+  // or in the ungrouped state, where a bridge between grouped and ungrouped
+  // pipelines lives.
+  bool hasCustomJoinBridgeLocked(
+      uint32_t splitGroupId,
+      const core::PlanNodeId& planNodeId) const;
+
+  // Like getOrAddJoinNodePool(), for a plan node with a custom join bridge:
+  // one pool per split group, whose reclaimer a registered PlanNodeTranslator
+  // can supply for that split group (toNodeReclaimer()).
+  memory::MemoryPool* getOrAddCustomJoinBridgeNodePool(
+      const core::PlanNodeId& planNodeId,
+      uint32_t splitGroupId);
+
+  // Returns the plan node 'planNodeId' from any driver factory, or nullptr.
+  core::PlanNodePtr findPlanNode(const core::PlanNodeId& planNodeId) const;
+
+  // Fills 'planNodesById_' from 'driverFactories_'. Called once the factories
+  // are created; their plan nodes do not change afterwards.
+  void indexPlanNodesLocked();
 
   // Similar to getOrAddNodePool but creates the memory pool instance for a hash
   // join plan node. If 'splitGroupId' is not kUngroupedGroupId, it specifies
@@ -1422,6 +1451,10 @@ class Task : public std::enable_shared_from_this<Task> {
   std::function<void(std::exception_ptr)> onError_;
 
   std::vector<std::unique_ptr<DriverFactory>> driverFactories_;
+  // The plan nodes of 'driverFactories_' by id, so that findPlanNode() does
+  // not rescan every factory for each node pool. For an id in several
+  // factories, the first factory's node is kept.
+  std::unordered_map<core::PlanNodeId, core::PlanNodePtr> planNodesById_;
   std::vector<std::shared_ptr<Driver>> drivers_;
   std::unordered_map<core::PlanNodeId, uint32_t> numDriversPerLeafNode_;
 

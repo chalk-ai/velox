@@ -526,6 +526,7 @@ Task::~Task() {
   CLEAR(splitsStates_.clear());
   CLEAR(drivers_.clear());
   CLEAR(driverFactories_.clear());
+  CLEAR(planNodesById_.clear());
   CLEAR(onError_ = [](std::exception_ptr) {});
   CLEAR(exchangeClientByPlanNode_.clear());
   CLEAR(exchangeClients_.clear());
@@ -584,6 +585,7 @@ void Task::init(std::optional<common::SpillDiskOptions>&& spillDiskOpts) {
       &driverFactories_,
       queryCtx_->queryConfig(),
       /*maxDrivers=*/1);
+  indexPlanNodesLocked();
   exchangeClients_.resize(driverFactories_.size());
 
   // In Task::next() we always assume ungrouped execution.
@@ -797,7 +799,14 @@ velox::memory::MemoryPool* Task::getOrAddNodePool(
     return nodePools_[planNodeId];
   }
   childPools_.push_back(pool_->addAggregateChild(
-      fmt::format("node.{}", planNodeId), createNodeReclaimer([&]() {
+      fmt::format("node.{}", planNodeId),
+      createNodeReclaimer([&]() -> std::unique_ptr<memory::MemoryReclaimer> {
+        if (auto planNode = findPlanNode(planNodeId)) {
+          if (auto reclaimer = Operator::nodeReclaimerFromPlanNode(
+                  planNode, shared_from_this(), kUngroupedGroupId)) {
+            return reclaimer;
+          }
+        }
         return exec::ParallelMemoryReclaimer::create(
             queryCtx_->spillExecutor());
       })));
@@ -807,6 +816,68 @@ velox::memory::MemoryPool* Task::getOrAddNodePool(
     getOrAddCustomNodePool(tag, planNodeId);
   }
   return nodePool;
+}
+
+bool Task::hasCustomJoinBridgeLocked(
+    uint32_t splitGroupId,
+    const core::PlanNodeId& planNodeId) const {
+  for (const auto groupId : {splitGroupId, kUngroupedGroupId}) {
+    const auto it = splitGroupStates_.find(groupId);
+    if (it != splitGroupStates_.end() &&
+        it->second.customBridges.count(planNodeId) == 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+memory::MemoryPool* Task::getOrAddCustomJoinBridgeNodePool(
+    const core::PlanNodeId& planNodeId,
+    uint32_t splitGroupId) {
+  // Keyed like getOrAddJoinNodePool(), so that ungrouped execution keeps one
+  // pool named after the plan node.
+  const std::string nodeId = splitGroupId == kUngroupedGroupId
+      ? planNodeId
+      : fmt::format("{}[{}]", planNodeId, splitGroupId);
+  if (const auto it = nodePools_.find(nodeId); it != nodePools_.end()) {
+    return it->second;
+  }
+  childPools_.push_back(pool_->addAggregateChild(
+      fmt::format("node.{}", nodeId),
+      createNodeReclaimer([&]() -> std::unique_ptr<memory::MemoryReclaimer> {
+        // addCustomJoinBridgesLocked() found the plan node to create the
+        // bridge, so it exists.
+        auto planNode = findPlanNode(planNodeId);
+        VELOX_CHECK_NOT_NULL(planNode);
+        if (auto reclaimer = Operator::nodeReclaimerFromPlanNode(
+                planNode, shared_from_this(), splitGroupId)) {
+          return reclaimer;
+        }
+        return exec::ParallelMemoryReclaimer::create(
+            queryCtx_->spillExecutor());
+      })));
+  auto* nodePool = childPools_.back().get();
+  nodePools_[nodeId] = nodePool;
+  for (const auto& [tag, _] : queryCtx_->customPools()) {
+    getOrAddCustomJoinNodePool(tag, planNodeId, splitGroupId);
+  }
+  return nodePool;
+}
+
+core::PlanNodePtr Task::findPlanNode(const core::PlanNodeId& planNodeId) const {
+  const auto it = planNodesById_.find(planNodeId);
+  return it == planNodesById_.end() ? nullptr : it->second;
+}
+
+void Task::indexPlanNodesLocked() {
+  VELOX_CHECK(planNodesById_.empty());
+  for (const auto& factory : driverFactories_) {
+    for (const auto& planNode : factory->planNodes) {
+      // emplace keeps the first factory's node, as a scan in factory order
+      // would find.
+      planNodesById_.emplace(planNode->id(), planNode);
+    }
+  }
 }
 
 memory::MemoryPool* Task::getOrAddCustomNodePool(
@@ -890,7 +961,8 @@ memory::MemoryPool* Task::addCustomOperatorPool(
     uint32_t driverId,
     const std::string& operatorType) {
   memory::MemoryPool* nodePool;
-  if (isHashJoinOperator(operatorType)) {
+  if (isHashJoinOperator(operatorType) ||
+      hasCustomJoinBridgeLocked(splitGroupId, planNodeId)) {
     nodePool = getOrAddCustomJoinNodePool(tag, planNodeId, splitGroupId);
   } else {
     nodePool = getOrAddCustomNodePool(tag, planNodeId);
@@ -968,6 +1040,8 @@ velox::memory::MemoryPool* Task::addOperatorPool(
   velox::memory::MemoryPool* nodePool;
   if (isHashJoinOperator(operatorType)) {
     nodePool = getOrAddJoinNodePool(planNodeId, splitGroupId);
+  } else if (hasCustomJoinBridgeLocked(splitGroupId, planNodeId)) {
+    nodePool = getOrAddCustomJoinBridgeNodePool(planNodeId, splitGroupId);
   } else {
     nodePool = getOrAddNodePool(planNodeId);
   }
@@ -1275,6 +1349,7 @@ void Task::createDriverFactoriesLocked(uint32_t maxDrivers) {
       &driverFactories_,
       queryCtx_->queryConfig(),
       maxDrivers);
+  indexPlanNodesLocked();
 
   // Calculates total number of drivers and create pipeline stats.
   for (auto& factory : driverFactories_) {
@@ -2617,17 +2692,7 @@ void Task::addCustomJoinBridgesLocked(
     // a different factory: in mixed execution mode the ungrouped build factory
     // must create the bridge, but the plan node lives in the grouped probe
     // factory.  Search all factories to find it.
-    auto findNode = [&]() -> core::PlanNodePtr {
-      for (const auto& factory : driverFactories_) {
-        for (const auto& planNode : factory->planNodes) {
-          if (planNode->id() == planNodeId) {
-            return planNode;
-          }
-        }
-      }
-      return nullptr;
-    };
-    auto planNode = findNode();
+    auto planNode = findPlanNode(planNodeId);
     VELOX_CHECK_NOT_NULL(
         planNode, "Plan node {} for custom join bridge not found", planNodeId);
     if (auto joinBridge = Operator::joinBridgeFromPlanNode(planNode)) {
@@ -2644,6 +2709,13 @@ std::shared_ptr<JoinBridge> Task::getCustomJoinBridge(
     uint32_t splitGroupId,
     const core::PlanNodeId& planNodeId) {
   return getCustomJoinBridgeInternal(splitGroupId, planNodeId);
+}
+
+std::shared_ptr<JoinBridge> Task::getCustomJoinBridgeLocked(
+    uint32_t splitGroupId,
+    const core::PlanNodeId& planNodeId) {
+  return getJoinBridgeInternalLocked<JoinBridge>(
+      splitGroupId, planNodeId, &SplitGroupState::customBridges);
 }
 
 void Task::addNestedLoopJoinBridgesLocked(
@@ -3096,7 +3168,8 @@ TaskStats Task::taskStats() const {
       const auto blockingReason = driver->blockingReason();
       if (blockingReason != BlockingReason::kNotBlocked) {
         ++taskStats.numBlockedDrivers[blockingReason];
-        ++taskStats.pipelineStats[pipeline_id].numBlockedDrivers[blockingReason];
+        ++taskStats.pipelineStats[pipeline_id]
+              .numBlockedDrivers[blockingReason];
       }
     }
     // Find the longest running operator.
