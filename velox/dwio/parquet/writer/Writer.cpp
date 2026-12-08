@@ -18,12 +18,13 @@
 
 #include "velox/dwio/parquet/writer/Writer.h"
 
-#include <folly/String.h>
+#include <folly/ScopeGuard.h>
 
 #include <algorithm>
 #include <exception>
 
 #include <arrow/c/bridge.h>
+#include <arrow/c/helpers.h>
 #include <arrow/io/interfaces.h>
 #include <arrow/table.h>
 #include "velox/common/Casts.h"
@@ -591,15 +592,18 @@ void Writer::write(const VectorPtr& data) {
 
   VectorPtr exportData = flattenIfNeeded(data);
 
-  ArrowArray array;
+  ArrowArray array{};
+  const auto arrayGuard = folly::makeGuard([&] { ArrowArrayRelease(&array); });
   exportToArrow(exportData, array, generalPool_.get(), options_);
 
   if (!arrowContext_->schema) {
     // First batch: export and fix up the Arrow schema, then cache it.
-    ArrowSchema schema;
+    ArrowSchema schema{};
+    const auto schemaGuard =
+        folly::makeGuard([&] { ArrowSchemaRelease(&schema); });
     exportToArrow(exportData, schema, options_);
 
-    auto arrowSchema = ::arrow::ImportSchema(&schema).ValueOrDie();
+    PARQUET_ASSIGN_OR_THROW(auto arrowSchema, ::arrow::ImportSchema(&schema));
     common::testutil::TestValue::adjust(
         "facebook::velox::parquet::Writer::write", arrowSchema.get());
     std::vector<std::shared_ptr<::arrow::Field>> newFields;
