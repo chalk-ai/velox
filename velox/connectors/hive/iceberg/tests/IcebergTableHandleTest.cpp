@@ -261,12 +261,11 @@ TEST(IcebergTableHandleTest, serdeFullyPopulated) {
   registerAll();
 
   // dataColumnHandles: leaf + nested field, one with initialDefaultValue.
-  const ParquetFieldId nestedField{
-      10, {ParquetFieldId{11, {}}, ParquetFieldId{12, {}}}};
+  const ParquetFieldId nestedField{10, {{11, {}, true}, {12, {}, false}}};
   auto payloadCol = std::make_shared<IcebergColumnHandle>(
       "payload",
       FileColumnHandle::ColumnType::kRegular,
-      ROW({{"key", BIGINT()}, {"value", VARCHAR()}}),
+      ROW({{"key", TIMESTAMP()}, {"value", TIMESTAMP()}}),
       nestedField,
       /*requiredSubfields=*/std::vector<Subfield>{},
       /*initialDefaultValue=*/std::optional<std::string>{"active"});
@@ -338,6 +337,7 @@ TEST(IcebergTableHandleTest, serdeFullyPopulated) {
   // "id": leaf field.
   const auto& cloneId = clone->dataColumnHandles().at("id");
   ASSERT_EQ(cloneId->field().fieldId, 7);
+  EXPECT_EQ(cloneId->field().isAdjustedToUtc, std::nullopt);
   ASSERT_EQ(*cloneId->dataType(), *BIGINT());
 
   // "payload": nested field + initialDefaultValue.
@@ -346,6 +346,12 @@ TEST(IcebergTableHandleTest, serdeFullyPopulated) {
   ASSERT_EQ(clonePayload->field().children.size(), 2);
   ASSERT_EQ(clonePayload->field().children[0].fieldId, 11);
   ASSERT_EQ(clonePayload->field().children[1].fieldId, 12);
+  EXPECT_EQ(
+      clonePayload->field().children[0].isAdjustedToUtc,
+      std::optional<bool>{true});
+  EXPECT_EQ(
+      clonePayload->field().children[1].isAdjustedToUtc,
+      std::optional<bool>{false});
   ASSERT_EQ(
       clonePayload->initialDefaultValue(),
       std::optional<std::string>{"active"});

@@ -44,8 +44,9 @@ class ParquetWriterOptionsAdapter : public WriterOptionsAdapter {
   void applyPreConfigs(dwio::common::WriterOptions& options) const override {
     // Per Iceberg spec (https://iceberg.apache.org/spec/#parquet):
     // - Timestamps must be stored with microsecond precision.
-    // - Timestamps must NOT be adjusted to UTC; written as-is without
-    //   timezone conversion (empty string disables conversion).
+    // - Iceberg timestamp columns are written with isAdjustedToUTC=false.
+    //   Iceberg timestamptz columns are marked through
+    //   ParquetFieldId::isAdjustedToUtc.
     //
     // Settings are routed through serdeParameters so the common writer options
     // can carry them until the Parquet writer constructor reads them. The value
