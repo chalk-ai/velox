@@ -29,8 +29,10 @@ namespace facebook::velox::dwio::common {
 /// sentinel IDs internally to represent requested fields that should not match
 /// any physical Parquet field.
 struct ParquetFieldId {
+  /// Creates an unset field ID (field id 0, no children, no UTC flag).
   ParquetFieldId() = default;
 
+  /// Creates a field ID with optional children and timestamp UTC flag.
   ParquetFieldId(
       int32_t fieldId,
       std::vector<ParquetFieldId> children = {},
