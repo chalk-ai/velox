@@ -17,6 +17,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace facebook::velox::dwio::common {
@@ -27,7 +29,20 @@ namespace facebook::velox::dwio::common {
 /// sentinel IDs internally to represent requested fields that should not match
 /// any physical Parquet field.
 struct ParquetFieldId {
+  ParquetFieldId() = default;
+
+  ParquetFieldId(
+      int32_t fieldId,
+      std::vector<ParquetFieldId> children = {},
+      std::optional<bool> isAdjustedToUtc = std::nullopt)
+      : fieldId(fieldId),
+        isAdjustedToUtc(isAdjustedToUtc),
+        children(std::move(children)) {}
+
   int32_t fieldId;
+  /// Writers set this on timestamp leaves to indicate whether they represent
+  /// UTC instants (e.g. Iceberg timestamptz). Unset uses the writer-wide setting.
+  std::optional<bool> isAdjustedToUtc;
   std::vector<ParquetFieldId> children;
 };
 
