@@ -410,6 +410,16 @@ std::shared_ptr<::arrow::Field> updateFieldNameAndIdRecursive(
         arrowMapType->item_field(), *mapType.valueType(), valueSetting);
     newField = newField->WithType(
         std::make_shared<::arrow::MapType>(newKeyField, newValueField));
+  } else if (
+      fieldId && fieldId->isAdjustedToUtc.has_value() &&
+      newField->type()->id() == ::arrow::Type::TIMESTAMP) {
+    const auto unit =
+        static_cast<const ::arrow::TimestampType&>(*newField->type()).unit();
+    // The timezone changes the Parquet annotation and keeps the Arrow array
+    // layout and timestamp values intact.
+    newField = newField->WithType(
+        *fieldId->isAdjustedToUtc ? ::arrow::timestamp(unit, "UTC")
+                                  : ::arrow::timestamp(unit));
   }
 
   return newField;

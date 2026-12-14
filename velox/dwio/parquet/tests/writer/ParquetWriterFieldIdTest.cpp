@@ -17,6 +17,7 @@
 #include "velox/dwio/parquet/writer/arrow/tests/TestUtil.h"
 
 #include "velox/common/base/tests/GTestUtils.h"
+#include "velox/dwio/parquet/common/ParquetConfig.h"
 #include "velox/dwio/parquet/tests/ParquetTestBase.h"
 #include "velox/dwio/parquet/writer/arrow/Schema.h"
 #include "velox/dwio/parquet/writer/arrow/tests/FileReader.h"
@@ -112,6 +113,61 @@ TEST_P(ParquetWriterFieldIdTest, fieldIds) {
   auto* keyValueGroup = static_cast<const GroupNode*>(keyValue);
   EXPECT_EQ(keyValueGroup->field(0)->fieldId(), exp(41));
   EXPECT_EQ(keyValueGroup->field(1)->fieldId(), exp(42));
+}
+
+TEST_P(ParquetWriterFieldIdTest, timestampUtcAdjustment) {
+  const auto timestamps = std::vector<Timestamp>{
+      Timestamp(-1, 123'456'000), Timestamp(2, 987'654'000)};
+  const auto data = makeRowVector(
+      {"utc", "local", "nested"},
+      {makeFlatVector<Timestamp>(timestamps),
+       makeFlatVector<Timestamp>(timestamps),
+       makeRowVector({"utc"}, {makeFlatVector<Timestamp>(timestamps)})});
+
+  dwio::common::WriterOptions options;
+  options.serdeParameters[std::string(
+      ParquetConfig::kWriterSerdeTimestampUnit)] = "6";
+  options.serdeParameters[std::string(
+      ParquetConfig::kWriterSerdeTimestampTimezone)] = GetParam() ? "UTC" : "";
+  ParquetWriterOptions writerOptions;
+  writerOptions.parquetFieldIds = {
+      {10, {}, true},
+      {20, {}, GetParam() ? std::optional<bool>{false} : std::nullopt},
+      {30, {{31, {}, true}}},
+  };
+  const auto* sink = write(data, options, writerOptions);
+
+  auto bufferReader = std::make_shared<::arrow::io::BufferReader>(
+      std::make_shared<::arrow::Buffer>(
+          reinterpret_cast<const uint8_t*>(sink->data()), sink->size()));
+  auto fileReader = parquet::arrow::ParquetFileReader::open(bufferReader);
+  const auto metadata = fileReader->metadata();
+  const auto* schema = metadata->schema();
+  ASSERT_EQ(schema->numColumns(), 3);
+  EXPECT_EQ(schema->groupNode()->field(2)->fieldId(), 30);
+
+  auto checkTimestamp = [&](int column, int32_t fieldId, bool adjusted) {
+    const auto* node = schema->column(column)->schemaNode().get();
+    EXPECT_EQ(node->fieldId(), fieldId);
+    const auto* logicalType =
+        dynamic_cast<const parquet::arrow::TimestampLogicalType*>(
+            node->logicalType().get());
+    ASSERT_NE(logicalType, nullptr);
+    EXPECT_EQ(logicalType->isAdjustedToUtc(), adjusted);
+    EXPECT_EQ(
+        logicalType->timeUnit(), parquet::arrow::LogicalType::TimeUnit::kMicros);
+  };
+  checkTimestamp(0, 10, true);
+  checkTimestamp(1, 20, false);
+  checkTimestamp(2, 31, true);
+
+  auto reader = createReaderInMemory(*sink);
+  auto rowReaderOpts = makeRowReaderOpts(data->rowType());
+  rowReaderOpts.setScanSpec(makeScanSpec(data->rowType()));
+  rowReaderOpts.setTimestampPrecision(TimestampPrecision::kNanoseconds);
+  auto rowReader = reader->createRowReader(rowReaderOpts);
+  assertReadWithReaderAndExpected(
+      data->rowType(), *rowReader, data, *leafPool_);
 }
 
 VELOX_INSTANTIATE_TEST_SUITE_P(

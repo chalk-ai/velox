@@ -63,9 +63,12 @@ std::string fieldMetadataToString(const IcebergFieldMetadata& meta) {
 }
 
 // Produces a compact string representation of a ParquetFieldId tree.
-// Format: <id> for leaf nodes, <id>[<child0>, <child1>, ...] for nested nodes.
+// Append the UTC adjustment flag when present and the child IDs when nested.
 std::string fieldIdToString(const parquet::ParquetFieldId& fieldId) {
   std::string result = std::to_string(fieldId.fieldId);
+  if (fieldId.isAdjustedToUtc.has_value()) {
+    result += fmt::format("(isAdjustedToUtc={})", *fieldId.isAdjustedToUtc);
+  }
   if (!fieldId.children.empty()) {
     result += "[";
     for (size_t i = 0; i < fieldId.children.size(); ++i) {
@@ -83,6 +86,9 @@ std::string fieldIdToString(const parquet::ParquetFieldId& fieldId) {
 folly::dynamic serializeFieldId(const parquet::ParquetFieldId& fieldId) {
   folly::dynamic obj = folly::dynamic::object;
   obj["fieldId"] = fieldId.fieldId;
+  if (fieldId.isAdjustedToUtc.has_value()) {
+    obj["isAdjustedToUtc"] = *fieldId.isAdjustedToUtc;
+  }
   folly::dynamic children = folly::dynamic::array;
   for (const auto& child : fieldId.children) {
     children.push_back(serializeFieldId(child));
@@ -95,6 +101,9 @@ folly::dynamic serializeFieldId(const parquet::ParquetFieldId& fieldId) {
 parquet::ParquetFieldId deserializeFieldId(const folly::dynamic& obj) {
   parquet::ParquetFieldId fieldId;
   fieldId.fieldId = static_cast<int32_t>(obj["fieldId"].asInt());
+  if (auto it = obj.find("isAdjustedToUtc"); it != obj.items().end()) {
+    fieldId.isAdjustedToUtc = it->second.asBool();
+  }
   for (const auto& child : obj["children"]) {
     fieldId.children.push_back(deserializeFieldId(child));
   }
