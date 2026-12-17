@@ -1146,6 +1146,134 @@ TEST_F(TableScanTest, skipNullMapKeys) {
   AssertQueryBuilder(plan).split(split).assertResults(expected);
 }
 
+// A table that sets TableParameter::kFailOnMissingColumns fails a split whose
+// file lacks a requested column.
+TEST_F(TableScanTest, failOnMissingColumns) {
+  // One file carries both columns and one lacks 'c1'.
+  const vector_size_t size = 100;
+  auto filePaths = makeFilePaths(2);
+  auto full = makeRowVector({
+      makeFlatVector<int64_t>(size, [](auto row) { return row; }),
+      makeFlatVector<double>(size, [](auto row) { return row * 0.1; }),
+  });
+  auto partial = makeRowVector(
+      {makeFlatVector<int64_t>(size, [](auto row) { return -row; })});
+  writeToFile(filePaths[0]->getPath(), {full});
+  writeToFile(filePaths[1]->getPath(), {partial});
+
+  auto dataColumns = ROW({"c0", "c1"}, {BIGINT(), DOUBLE()});
+  auto scan = [&](const RowTypePtr& outputType) {
+    auto tableHandle = makeTableHandle(
+        common::SubfieldFilters{},
+        nullptr,
+        "hive_table",
+        dataColumns,
+        {},
+        {{dwio::common::TableParameter::kFailOnMissingColumns, "true"}});
+    connector::ColumnHandleMap assignments;
+    for (const auto& name : outputType->names()) {
+      assignments[name] = regularColumn(name, dataColumns->findChild(name));
+    }
+    return PlanBuilder(pool_.get())
+        .startTableScan()
+        .outputType(outputType)
+        .tableHandle(tableHandle)
+        .assignments(assignments)
+        .endTableScan()
+        .planNode();
+  };
+
+  // A file that has every requested column reads as usual.
+  createDuckDbTable({full});
+  assertQuery(scan(dataColumns), {filePaths[0]}, "SELECT * FROM tmp");
+
+  VELOX_ASSERT_USER_THROW(
+      AssertQueryBuilder(scan(dataColumns))
+          .splits(makeHiveConnectorSplits(filePaths))
+          .copyResults(pool_.get()),
+      "Column 'c1' is missing from file");
+
+  // A column the scan does not request may be absent.
+  createDuckDbTable({full, partial});
+  assertQuery(scan(ROW({"c0"}, {BIGINT()})), filePaths, "SELECT c0 FROM tmp");
+}
+
+// A table that sets TableParameter::kCastMismatchedColumns reads a column its
+// file stores as another type by casting it to the requested type.
+TEST_F(TableScanTest, castMismatchedColumns) {
+  const vector_size_t size = 100;
+  auto filePaths = makeFilePaths(2);
+  // 'c0' matches the requested type; 'c1' is DOUBLE where BIGINT is requested.
+  auto matching = makeRowVector({
+      makeFlatVector<int64_t>(size, [](auto row) { return row; }),
+      makeFlatVector<int64_t>(size, [](auto row) { return row * 2; }),
+  });
+  auto mismatched = makeRowVector({
+      makeFlatVector<int64_t>(size, [](auto row) { return size + row; }),
+      makeFlatVector<double>(size, [](auto row) { return row * 3.0; }),
+  });
+  writeToFile(filePaths[0]->getPath(), {matching});
+  writeToFile(filePaths[1]->getPath(), {mismatched});
+
+  auto dataColumns = ROW({"c0", "c1"}, {BIGINT(), BIGINT()});
+  auto scan = [&](bool cast, common::SubfieldFilters filters = {}) {
+    std::unordered_map<std::string, std::string> tableParameters;
+    if (cast) {
+      tableParameters[dwio::common::TableParameter::kCastMismatchedColumns] =
+          "true";
+    }
+    auto tableHandle = makeTableHandle(
+        std::move(filters),
+        nullptr,
+        "hive_table",
+        dataColumns,
+        {},
+        tableParameters);
+    connector::ColumnHandleMap assignments;
+    assignments["c0"] = regularColumn("c0", BIGINT());
+    assignments["c1"] = regularColumn("c1", BIGINT());
+    return PlanBuilder(pool_.get())
+        .startTableScan()
+        .outputType(dataColumns)
+        .tableHandle(tableHandle)
+        .assignments(assignments)
+        .endTableScan()
+        .planNode();
+  };
+
+  VELOX_ASSERT_THROW(
+      AssertQueryBuilder(scan(false))
+          .splits(makeHiveConnectorSplits(filePaths))
+          .copyResults(pool_.get()),
+      "is not allowed for requested type");
+
+  createDuckDbTable({
+      matching,
+      makeRowVector({
+          mismatched->childAt(0),
+          makeFlatVector<int64_t>(size, [](auto row) { return row * 3; }),
+      }),
+  });
+  assertQuery(scan(true), filePaths, "SELECT * FROM tmp");
+
+  // A filter on a column that matches is still pushed down.
+  common::SubfieldFilters onMatching;
+  onMatching[common::Subfield("c0")] = lessThanOrEqual(10);
+  assertQuery(
+      scan(true, std::move(onMatching)),
+      filePaths,
+      "SELECT * FROM tmp WHERE c0 <= 10");
+
+  // A filter on the column that needs the cast fails the split.
+  common::SubfieldFilters onMismatched;
+  onMismatched[common::Subfield("c1")] = lessThanOrEqual(10);
+  VELOX_ASSERT_USER_THROW(
+      AssertQueryBuilder(scan(true, std::move(onMismatched)))
+          .splits(makeHiveConnectorSplits(filePaths))
+          .copyResults(pool_.get()),
+      "cannot be cast to BIGINT under a pushed-down filter");
+}
+
 // Test reading files written before schema change, e.g. missing newly added
 // columns.
 TEST_F(TableScanTest, missingColumns) {

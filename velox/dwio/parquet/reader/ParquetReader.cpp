@@ -348,7 +348,16 @@ class ReaderBase {
       const ParquetFieldId* requestedFieldIds,
       std::vector<std::string>& columnNames) const;
 
+  // The type to read a leaf as. With
+  // ReaderOptions::allowRequestedTypeMismatch(), a leaf that cannot be read as
+  // 'requestedType' converts as if no type were requested.
   TypePtr convertType(
+      const thrift::SchemaElement& schemaElement,
+      const TypePtr& requestedType) const;
+
+  // The type to read a leaf as. Throws if it cannot be read as
+  // 'requestedType'.
+  TypePtr convertTypeChecked(
       const thrift::SchemaElement& schemaElement,
       const TypePtr& requestedType) const;
 
@@ -1105,6 +1114,21 @@ std::unique_ptr<ParquetTypeWithId> ReaderBase::getParquetColumnInfo(
 }
 
 TypePtr ReaderBase::convertType(
+    const thrift::SchemaElement& schemaElement,
+    const TypePtr& requestedType) const {
+  if (requestedType && options_.allowRequestedTypeMismatch()) {
+    try {
+      return convertTypeChecked(schemaElement, requestedType);
+    } catch (const VeloxException&) {
+      // A malformed element throws again here; a mismatch yields the file's
+      // own type.
+      return convertTypeChecked(schemaElement, nullptr);
+    }
+  }
+  return convertTypeChecked(schemaElement, requestedType);
+}
+
+TypePtr ReaderBase::convertTypeChecked(
     const thrift::SchemaElement& schemaElement,
     const TypePtr& requestedType) const {
   VELOX_CHECK(

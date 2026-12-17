@@ -1,0 +1,3 @@
+- Add the `fail.on.missing.columns` Hive table parameter: when it is `true`, a split whose file lacks a requested regular column fails with a user error naming the column and the file, instead of reading the column as nulls.
+- Add the `cast.mismatched.columns` Hive table parameter: when it is `true`, a regular column whose type in a file differs from the requested type is read as the file's type and cast to the requested type per split, including where the Parquet reader's schema evolution rules reject the pair. A split fails if a filter is pushed down on such a column.
+- Add `ReaderOptions::setAllowRequestedTypeMismatch`: the Parquet reader keeps a leaf's own type in `rowType()` when it cannot be read as the requested type, instead of failing.
