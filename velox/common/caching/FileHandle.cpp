@@ -64,8 +64,19 @@ std::unique_ptr<FileHandle> FileHandleGenerator::operator()(
     const auto& filename = key.filename;
     fileHandle->file = filesystems::getFileSystem(filename, properties_)
                            ->openFileForRead(filename, options);
-    fileHandle->uuid = StringIdLease(fileIds(), filename);
-    fileHandle->groupId = StringIdLease(fileIds(), groupName(filename));
+    auto fileIdentity = filename;
+    auto groupIdentity = groupName(filename);
+    if (properties_) {
+      if (const auto cacheNamespace =
+              properties_->get<std::string>("file-cache-namespace")) {
+        // File IDs are process-wide. A namespace separates connector-specific
+        // contents without changing I/O paths; NUL cannot occur in a file path.
+        fileIdentity.append(1, '\0').append(*cacheNamespace);
+        groupIdentity.append(1, '\0').append(*cacheNamespace);
+      }
+    }
+    fileHandle->uuid = StringIdLease(fileIds(), fileIdentity);
+    fileHandle->groupId = StringIdLease(fileIds(), groupIdentity);
     VLOG(1) << "Generating file handle for: " << filename
             << " uuid: " << fileHandle->uuid.id();
   }
