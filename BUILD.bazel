@@ -738,6 +738,7 @@ cc_library(
         "velox/common/caching/tests/AsyncDataCacheTest.cpp",
         "velox/common/caching/tests/CacheTTLControllerTest.cpp",
         "velox/common/caching/tests/CachedFactoryTest.cpp",
+        "velox/common/caching/tests/FileHandleTest.cpp",
         "velox/common/caching/tests/SimpleLRUCacheTest.cpp",
         "velox/common/caching/tests/SsdFileTest.cpp",
         "velox/common/caching/tests/SsdFileTrackerTest.cpp",
