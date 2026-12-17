@@ -18,6 +18,10 @@
 #include "velox/connectors/hive/FileSplitReader.h"
 #include "velox/connectors/hive/HivePartitionFunction.h"
 
+namespace facebook::velox::exec {
+class ExprSet;
+}
+
 namespace facebook::velox::connector::hive {
 
 struct HiveConnectorSplit;
@@ -47,7 +51,7 @@ class HiveSplitReader : public FileSplitReader {
       std::vector<column_index_t> bucketChannels = {},
       const common::SubfieldFilters* subfieldFiltersForValidation = nullptr);
 
-  ~HiveSplitReader() override = default;
+  ~HiveSplitReader() override;
 
   void prepareSplit(
       std::shared_ptr<common::MetadataFilter> metadataFilter,
@@ -89,6 +93,26 @@ class HiveSplitReader : public FileSplitReader {
   folly::F14FastSet<column_index_t> bucketChannels_;
   std::unique_ptr<HivePartitionFunction> partitionFunction_;
   std::vector<uint32_t> partitions_;
+
+  // An output column the current file stores as a type other than the
+  // requested one, under TableParameter::kCastMismatchedColumns.
+  struct CastColumn {
+    column_index_t channel;
+    std::string name;
+    std::unique_ptr<exec::ExprSet> cast;
+  };
+
+  // Finds the columns of the current file to cast, given the adapted file
+  // type the row reader reads.
+  void prepareCastColumns(const RowTypePtr& adaptedFileType);
+
+  // Casts each of 'castColumns_' in 'read' and returns the rows as
+  // 'readerOutputType_'.
+  VectorPtr castColumns(const RowVector& read);
+
+  std::vector<CastColumn> castColumns_;
+  // 'readerOutputType_' with each of 'castColumns_' as the file's type.
+  RowTypePtr castReadType_;
 };
 
 } // namespace facebook::velox::connector::hive

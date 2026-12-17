@@ -19,6 +19,11 @@
 #include "velox/connectors/hive/FileConfig.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
 #include "velox/connectors/hive/HiveConnectorUtil.h"
+#include "velox/core/Expressions.h"
+#include "velox/dwio/common/Options.h"
+#include "velox/expression/Expr.h"
+
+#include <folly/String.h>
 
 namespace facebook::velox::connector::hive {
 
@@ -112,6 +117,33 @@ void HiveSplitReader::validateSynthesizedColumnFilters() const {
   }
 }
 
+namespace {
+bool isTableParameterSet(
+    const std::unordered_map<std::string, std::string>& tableParameters,
+    const char* name) {
+  const auto it = tableParameters.find(name);
+  return it != tableParameters.end() && it->second == "true";
+}
+
+// Whether the table asks a split to fail, rather than read nulls, when its
+// file lacks a requested column.
+bool failOnMissingColumns(
+    const std::unordered_map<std::string, std::string>& tableParameters) {
+  return isTableParameterSet(
+      tableParameters, dwio::common::TableParameter::kFailOnMissingColumns);
+}
+
+// Whether the table asks a split to cast a column its file stores as a type
+// other than the requested one.
+bool castMismatchedColumns(
+    const std::unordered_map<std::string, std::string>& tableParameters) {
+  return isTableParameterSet(
+      tableParameters, dwio::common::TableParameter::kCastMismatchedColumns);
+}
+} // namespace
+
+HiveSplitReader::~HiveSplitReader() = default;
+
 std::vector<TypePtr> HiveSplitReader::adaptColumns(
     const RowTypePtr& fileType,
     const RowTypePtr& tableSchema) const {
@@ -143,6 +175,12 @@ std::vector<TypePtr> HiveSplitReader::adaptColumns(
         childSpec->columnType() == common::ScanSpec::ColumnType::kRegular) {
       auto fileTypeIdx = fileType->getChildIdxIfExists(fieldName);
       if (!fileTypeIdx.has_value()) {
+        VELOX_USER_CHECK(
+            !failOnMissingColumns(tableHandle_->tableParameters()),
+            "Column '{}' is missing from file {}, which has columns [{}]",
+            fieldName,
+            fileSplit_->filePath,
+            folly::join(", ", fileType->names()));
         auto outputTypeIdx = readerOutputType_->getChildIdxIfExists(fieldName);
         TypePtr fieldType;
         if (outputTypeIdx.has_value()) {
@@ -166,14 +204,39 @@ std::vector<TypePtr> HiveSplitReader::adaptColumns(
       } else {
         childSpec->setConstantValue(nullptr);
         auto outputTypeIdx = readerOutputType_->getChildIdxIfExists(fieldName);
+        const bool castMismatched =
+            castMismatchedColumns(tableHandle_->tableParameters());
         if (outputTypeIdx.has_value()) {
           auto& outputType = readerOutputType_->childAt(*outputTypeIdx);
           auto& columnType = columnTypes[*fileTypeIdx];
           if (childSpec->isFlatMapAsStruct()) {
             VELOX_CHECK(outputType->isRow() && columnType->isMap());
+          } else if (castMismatched && !columnType->equivalent(*outputType)) {
+            // The row reader reads the file's type and next() casts it. A
+            // pushed-down filter would compare the file's values against
+            // bounds of the requested type.
+            VELOX_USER_CHECK(
+                !childSpec->hasFilter(),
+                "Column '{}' is {} in file {} and cannot be cast to {} under a pushed-down filter",
+                fieldName,
+                columnType->toString(),
+                fileSplit_->filePath,
+                outputType->toString());
           } else {
             columnType = outputType;
           }
+        } else if (castMismatched && tableSchema) {
+          // A column read only for its filter is not cast.
+          const auto tableTypeIdx = tableSchema->getChildIdxIfExists(fieldName);
+          VELOX_USER_CHECK(
+              !tableTypeIdx.has_value() ||
+                  columnTypes[*fileTypeIdx]->equivalent(
+                      *tableSchema->childAt(*tableTypeIdx)),
+              "Column '{}' is {} in file {} and cannot be cast to {} under a pushed-down filter",
+              fieldName,
+              columnTypes[*fileTypeIdx]->toString(),
+              fileSplit_->filePath,
+              tableSchema->childAt(*tableTypeIdx)->toString());
         }
       }
     }
@@ -192,11 +255,88 @@ void HiveSplitReader::configureBaseReaderOptions() {
       fileSplit_,
       hiveSplit_->serdeParameters,
       baseReaderOpts_);
+  baseReaderOpts_.setAllowRequestedTypeMismatch(
+      castMismatchedColumns(tableHandle_->tableParameters()));
+}
+
+void HiveSplitReader::prepareCastColumns(const RowTypePtr& adaptedFileType) {
+  castColumns_.clear();
+  castReadType_.reset();
+  if (!castMismatchedColumns(tableHandle_->tableParameters())) {
+    return;
+  }
+  auto readTypes = readerOutputType_->children();
+  for (const auto& childSpec : scanSpec_->children()) {
+    if (childSpec->columnType() != common::ScanSpec::ColumnType::kRegular ||
+        childSpec->isConstant() || !childSpec->keepValues()) {
+      continue;
+    }
+    const auto& name = childSpec->fieldName();
+    const auto fileTypeIdx = adaptedFileType->getChildIdxIfExists(name);
+    const auto channel = childSpec->channel();
+    if (!fileTypeIdx.has_value() || channel >= readTypes.size()) {
+      continue;
+    }
+    const auto& fileType = adaptedFileType->childAt(*fileTypeIdx);
+    const auto& outputType = readerOutputType_->childAt(channel);
+    if (fileType->equivalent(*outputType)) {
+      continue;
+    }
+    readTypes[channel] = fileType;
+    auto cast = std::make_shared<core::CastTypedExpr>(
+        outputType,
+        std::make_shared<core::FieldAccessTypedExpr>(fileType, name),
+        /*isTryCast=*/false);
+    castColumns_.push_back(
+        {channel,
+         name,
+         connectorQueryCtx_->expressionEvaluator()->compile(cast)});
+  }
+  if (!castColumns_.empty()) {
+    castReadType_ = ROW(readerOutputType_->names(), std::move(readTypes));
+  }
+}
+
+VectorPtr HiveSplitReader::castColumns(const RowVector& read) {
+  auto children = read.children();
+  const SelectivityVector rows(read.size());
+  for (const auto& column : castColumns_) {
+    VELOX_USER_CHECK(
+        !scanSpec_->childByName(column.name)->hasFilter(),
+        "Column '{}' is {} in file {} and cannot be cast to {} under a pushed-down filter",
+        column.name,
+        castReadType_->childAt(column.channel)->toString(),
+        fileSplit_->filePath,
+        readerOutputType_->childAt(column.channel)->toString());
+    auto input = std::make_shared<RowVector>(
+        read.pool(),
+        ROW({column.name}, {castReadType_->childAt(column.channel)}),
+        nullptr,
+        read.size(),
+        std::vector<VectorPtr>{
+            BaseVector::loadedVectorShared(children[column.channel])});
+    VectorPtr result;
+    connectorQueryCtx_->expressionEvaluator()->evaluate(
+        column.cast.get(), rows, *input, result);
+    children[column.channel] = std::move(result);
+  }
+  return std::make_shared<RowVector>(
+      read.pool(),
+      readerOutputType_,
+      nullptr,
+      read.size(),
+      std::move(children));
 }
 
 void HiveSplitReader::configureBaseRowReaderOptions(
     std::shared_ptr<common::MetadataFilter> metadataFilter,
     RowTypePtr rowType) {
+  prepareCastColumns(rowType);
+  if (!castColumns_.empty()) {
+    // The metadata filter compares file statistics against bounds of the
+    // requested types.
+    metadataFilter.reset();
+  }
   hive::configureRowReaderOptions(
       tableHandle_->tableParameters(),
       scanSpec_,
@@ -240,7 +380,16 @@ void HiveSplitReader::applyBucketConversion(
 }
 
 uint64_t HiveSplitReader::next(uint64_t size, VectorPtr& output) {
-  auto numScanned = FileSplitReader::next(size, output);
+  uint64_t numScanned;
+  if (castColumns_.empty()) {
+    numScanned = FileSplitReader::next(size, output);
+  } else {
+    // A fresh vector per batch: 'output' shares the columns that need no cast.
+    VectorPtr read =
+        BaseVector::create(castReadType_, 0, connectorQueryCtx_->memoryPool());
+    numScanned = FileSplitReader::next(size, read);
+    output = castColumns(*read->asChecked<RowVector>());
+  }
   if (numScanned > 0 && output->size() > 0 && partitionFunction_) {
     applyBucketConversion(
         output, bucketConversionRows(*output->asChecked<RowVector>()));

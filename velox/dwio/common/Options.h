@@ -223,6 +223,18 @@ struct TableParameter {
   /// string.
   static constexpr const char* kSerializationNullFormat =
       "serialization.null.format";
+  /// If set to "true" in the table parameters, a split whose file lacks a
+  /// requested regular column fails instead of reading the column as nulls.
+  /// Use for tables whose files are all expected to carry every column.
+  static constexpr const char* kFailOnMissingColumns =
+      "fail.on.missing.columns";
+  /// If set to "true" in the table parameters, a regular column whose type in
+  /// a file differs from the requested type is read as the file's type and
+  /// cast to the requested type, instead of relying on the reader's schema
+  /// evolution rules and failing where they do not apply. A split fails if a
+  /// filter is pushed down on such a column.
+  static constexpr const char* kCastMismatchedColumns =
+      "cast.mismatched.columns";
 };
 
 /// Implicit row number column to be added.  This column will be removed in the
@@ -735,6 +747,18 @@ class ReaderOptions : public io::ReaderOptions {
     return *this;
   }
 
+  /// When true, a leaf column that cannot be read as the type the file schema
+  /// requests keeps the file's own type in Reader::rowType() instead of
+  /// failing the reader. The caller converts such columns itself.
+  ReaderOptions& setAllowRequestedTypeMismatch(bool allow) {
+    allowRequestedTypeMismatch_ = allow;
+    return *this;
+  }
+
+  bool allowRequestedTypeMismatch() const {
+    return allowRequestedTypeMismatch_;
+  }
+
   /// Sets the location of the tail as defined by the logical length of the
   /// file.
   ReaderOptions& setTailLocation(uint64_t offset) {
@@ -1047,6 +1071,7 @@ class ReaderOptions : public io::ReaderOptions {
   uint64_t tailLocation_{std::numeric_limits<uint64_t>::max()};
   FileFormat fileFormat_{FileFormat::UNKNOWN};
   RowTypePtr fileSchema_;
+  bool allowRequestedTypeMismatch_{false};
   std::vector<ParquetFieldId> fieldIds_;
   std::string fieldIdAttributeKey_;
   SerDeOptions serDeOptions_;
