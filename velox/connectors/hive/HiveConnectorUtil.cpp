@@ -874,6 +874,127 @@ core::TypedExprPtr extractFiltersFromRemainingFilter(
 }
 } // namespace
 
+namespace {
+
+// True if evaluating 'expr' reads a column or a lambda argument.
+bool readsInput(const core::TypedExprPtr& expr) {
+  if (expr->isFieldAccessKind() || expr->isInputKind() ||
+      expr->isLambdaKind() || expr->isDereferenceKind()) {
+    return true;
+  }
+  for (const auto& input : expr->inputs()) {
+    if (readsInput(input)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns the value of a non-null boolean literal.
+std::optional<bool> booleanLiteral(const core::TypedExprPtr& expr) {
+  if (!expr->isConstantKind() || expr->type()->kind() != TypeKind::BOOLEAN) {
+    return std::nullopt;
+  }
+  auto* constant = expr->asUnchecked<core::ConstantTypedExpr>();
+  if (constant->isNull()) {
+    return std::nullopt;
+  }
+  return constant->hasValueVector()
+      ? constant->valueVector()->as<SimpleVector<bool>>()->valueAt(0)
+      : constant->value().value<bool>();
+}
+
+// The value of 'expr' in the evaluator's query, when 'expr' is constant
+// within the query and not constant in general.
+core::TypedExprPtr tryEvaluateQueryConstant(
+    const core::TypedExprPtr& expr,
+    core::ExpressionEvaluator* evaluator) {
+  try {
+    auto exprSet = evaluator->compile(expr);
+    auto& compiled = exprSet->expr(0);
+    if (!compiled->isConstantWithinQuery() || compiled->isConstantExpr()) {
+      return nullptr;
+    }
+    RowVector input(
+        evaluator->pool(), ROW({}, {}), nullptr, 1, std::vector<VectorPtr>{});
+    SelectivityVector rows(1);
+    VectorPtr result;
+    evaluator->evaluate(exprSet.get(), rows, input, result);
+    if (result->type()->isPrimitiveType()) {
+      return std::make_shared<core::ConstantTypedExpr>(
+          expr->type(), result->variantAt(0));
+    }
+    return std::make_shared<core::ConstantTypedExpr>(
+        BaseVector::wrapInConstant(1, 0, result));
+  } catch (const VeloxException&) {
+    return nullptr;
+  }
+}
+
+// AND and OR are true and false at 'absorbing' and unchanged by its negation.
+core::TypedExprPtr simplifyConjunct(
+    const core::CallTypedExpr* call,
+    std::vector<core::TypedExprPtr>&& inputs,
+    bool absorbing) {
+  std::vector<core::TypedExprPtr> kept;
+  kept.reserve(inputs.size());
+  for (auto& input : inputs) {
+    if (auto literal = booleanLiteral(input)) {
+      if (literal.value() == absorbing) {
+        return input;
+      }
+      continue;
+    }
+    kept.push_back(std::move(input));
+  }
+  if (kept.empty()) {
+    return std::make_shared<core::ConstantTypedExpr>(
+        BOOLEAN(), Variant(!absorbing));
+  }
+  if (kept.size() == 1) {
+    return std::move(kept[0]);
+  }
+  return replaceInputs(call, std::move(kept));
+}
+
+} // namespace
+
+core::TypedExprPtr foldQueryConstants(
+    const core::TypedExprPtr& expr,
+    core::ExpressionEvaluator* evaluator) {
+  if (expr == nullptr || expr->inputs().empty() ||
+      !(expr->isCallKind() || expr->isCastKind())) {
+    return expr;
+  }
+  if (!readsInput(expr)) {
+    auto value = tryEvaluateQueryConstant(expr, evaluator);
+    return value ? value : expr;
+  }
+
+  std::vector<core::TypedExprPtr> inputs;
+  inputs.reserve(expr->inputs().size());
+  bool changed = false;
+  for (const auto& input : expr->inputs()) {
+    inputs.push_back(foldQueryConstants(input, evaluator));
+    changed |= inputs.back() != input;
+  }
+  if (!changed) {
+    return expr;
+  }
+  if (auto* cast = dynamic_cast<const core::CastTypedExpr*>(expr.get())) {
+    return std::make_shared<core::CastTypedExpr>(
+        cast->type(), inputs[0], cast->isTryCast());
+  }
+  auto* call = expr->asUnchecked<core::CallTypedExpr>();
+  if (call->name() == expression::kAnd) {
+    return simplifyConjunct(call, std::move(inputs), /*absorbing=*/false);
+  }
+  if (call->name() == expression::kOr) {
+    return simplifyConjunct(call, std::move(inputs), /*absorbing=*/true);
+  }
+  return replaceInputs(call, std::move(inputs));
+}
+
 core::TypedExprPtr extractFiltersFromRemainingFilter(
     const core::TypedExprPtr& expr,
     core::ExpressionEvaluator* evaluator,

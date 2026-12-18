@@ -220,6 +220,7 @@ void Expr::clearMetaData() {
   multiplyReferencedFields_.clear();
   hasConditionals_ = false;
   deterministic_ = true;
+  stableWithinQuery_ = true;
   sameAsParentDistinctFields_ = false;
 }
 
@@ -252,6 +253,16 @@ bool Expr::isCurrentFunctionDeterministic() const {
   }
 }
 
+bool Expr::isCurrentFunctionStableWithinQuery() const {
+  if (vectorFunction_) {
+    return vectorFunctionMetadata_.deterministic ||
+        vectorFunctionMetadata_.queryConstant;
+  } else {
+    VELOX_CHECK(isSpecialForm());
+    return true;
+  }
+}
+
 void Expr::computeMetadata() {
   if (metaDataComputed_) {
     return;
@@ -271,6 +282,17 @@ void Expr::computeMetadata() {
       deterministic_ &= lambda->body()->isDeterministic();
     } else {
       deterministic_ &= input->deterministic_;
+    }
+  }
+
+  // An expression is stable within a query if no call in it is volatile:
+  // every function is deterministic or query-constant.
+  stableWithinQuery_ = isCurrentFunctionStableWithinQuery();
+  for (auto& input : inputs_) {
+    if (auto* lambda = input->as<LambdaExpr>()) {
+      stableWithinQuery_ &= lambda->body()->stableWithinQuery_;
+    } else {
+      stableWithinQuery_ &= input->stableWithinQuery_;
     }
   }
 
@@ -1943,6 +1965,10 @@ void Expr::appendInputsSql(
 
 bool Expr::isConstantExpr() const {
   return isDeterministic() && distinctFields_.empty();
+}
+
+bool Expr::isConstantWithinQuery() const {
+  return stableWithinQuery_ && distinctFields_.empty();
 }
 
 namespace {

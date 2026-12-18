@@ -227,6 +227,10 @@ class Expr {
   // current expression including its inputs.
   bool isCurrentFunctionDeterministic() const;
 
+  // Returns true if the current function is deterministic or query-constant,
+  // regardless of its inputs.
+  bool isCurrentFunctionStableWithinQuery() const;
+
   // Compute the following properties: deterministic_, propagatesNulls_,
   // distinctFields_, multiplyReferencedFields_, hasConditionals_ and
   // sameAsParentDistinctFields_.
@@ -367,6 +371,14 @@ class Expr {
   }
 
   virtual bool isConstantExpr() const;
+
+  /// True if the expression has one value for the whole of the query it is
+  /// evaluated in: it reads no fields and every function in it is
+  /// deterministic or query-constant (VectorFunctionMetadata::queryConstant).
+  /// Weaker than isConstantExpr(), whose value is the same in every query.
+  /// The value is only defined while that query runs, so evaluate the
+  /// expression with an evaluator that belongs to it.
+  bool isConstantWithinQuery() const;
 
   bool supportsFlatNoNullsFastPath() const {
     return supportsFlatNoNullsFastPath_;
@@ -734,6 +746,9 @@ class Expr {
 
   // True if this and all children are deterministic.
   bool deterministic_ = true;
+
+  // True if this and all children are deterministic or query-constant.
+  bool stableWithinQuery_ = true;
 
   // True if this or a sub-expression is an IF, AND or OR.
   bool hasConditionals_ = false;

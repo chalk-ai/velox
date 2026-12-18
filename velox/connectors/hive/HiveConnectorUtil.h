@@ -191,6 +191,22 @@ core::TypedExprPtr extractFiltersFromRemainingFilter(
     common::SubfieldFilters& filters,
     double& sampleRate);
 
+/// Specializes 'expr' for the query 'evaluator' belongs to: replaces every
+/// subexpression that is constant within that query, and not constant in
+/// general, by a literal of its value, then simplifies AND and OR over the
+/// boolean literals this produces. Query parameters and session-dependent
+/// functions then act as constants when filters are extracted.
+///
+/// Call only while the query runs. A subexpression that fails to evaluate is
+/// left as is, so that the failure surfaces when rows are evaluated.
+///
+///   since() is query-constant and returns 100:
+///   expr := a >= since() - 7           returns a >= 93
+///   expr := since() is null or a >= since()   returns a >= 100
+core::TypedExprPtr foldQueryConstants(
+    const core::TypedExprPtr& expr,
+    core::ExpressionEvaluator* evaluator);
+
 /// Determines whether a field referenced in the remaining filter should be
 /// eagerly materialized (loaded upfront) or can be lazily loaded.
 ///

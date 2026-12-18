@@ -49,6 +49,17 @@ struct VectorFunctionMetadata {
   /// The owner/team responsible for this function. Used for logging and
   /// attribution.
   std::string_view owner{""};
+
+  /// True if the function, given the same inputs, returns the same result
+  /// for the whole of one query but may return another in a different query.
+  /// Its result depends on something the query fixes when it starts, such as
+  /// a session property or a query parameter. Only meaningful when
+  /// 'deterministic' is false: a deterministic function is trivially constant
+  /// within a query.
+  ///
+  /// A call with constant inputs may be replaced by its result once the query
+  /// is running, and never before. See Expr::isConstantWithinQuery().
+  bool queryConstant{false};
 };
 
 class VectorFunctionMetadataBuilder {
@@ -60,6 +71,11 @@ class VectorFunctionMetadataBuilder {
 
   VectorFunctionMetadataBuilder& deterministic(bool deterministic) {
     metadata_.deterministic = deterministic;
+    return *this;
+  }
+
+  VectorFunctionMetadataBuilder& queryConstant(bool queryConstant) {
+    metadata_.queryConstant = queryConstant;
     return *this;
   }
 

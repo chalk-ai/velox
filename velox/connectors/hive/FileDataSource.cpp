@@ -278,8 +278,10 @@ FileDataSource::FileDataSource(
     filters_.emplace(k.clone(), v);
   }
   double sampleRate = tableHandle_->sampleRate();
+  // The query is running, so what it holds constant can be a literal: a
+  // comparison with a query parameter then becomes a filter that prunes.
   auto remainingFilter = extractFiltersFromRemainingFilter(
-      tableHandle_->remainingFilter(),
+      foldQueryConstants(tableHandle_->remainingFilter(), expressionEvaluator_),
       expressionEvaluator_,
       filters_,
       sampleRate);
