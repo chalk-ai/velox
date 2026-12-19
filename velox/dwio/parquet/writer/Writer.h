@@ -224,8 +224,9 @@ class Writer : public dwio::common::Writer {
   // Sets the memory reclaimers for all the memory pools used by this writer.
   void setMemoryReclaimers();
 
-  // Selectively flattens columns that cannot be exported as-is to Arrow.
+  // Selectively flattens columns before Arrow export.
   // Flattens:
+  //  - Dictionary in a column configured for dense export.
   //  - Dictionary wrapping a complex (non-primitive) type.
   //  - Dictionary wrapping a non-flat inner vector (e.g., dict-of-dict).
   //  - Dictionary of a non-string/binary type (no benefit in Parquet).
@@ -262,6 +263,7 @@ class Writer : public dwio::common::Writer {
   const uint64_t maxTargetFileSizeBytes_{0};
 
   const RowTypePtr schema_;
+  std::vector<bool> flattenDictionaryColumns_;
 
   ArrowOptions options_{.flattenDictionary = false, .flattenConstant = true};
 

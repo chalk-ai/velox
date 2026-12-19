@@ -361,6 +361,60 @@ TEST_F(ParquetWriterTest, dictionaryDisabledColumnsNullsAndBatches) {
       data->rowType(), *rowReader, expected, *leafPool_);
 }
 
+TEST_F(ParquetWriterTest, flattenDictionaryColumnsKeepsDictionaryEncoding) {
+  constexpr vector_size_t kBatchSize = 256;
+  const auto schema = ROW({"metadata"}, {VARCHAR()});
+
+  dwio::common::WriterOptions options;
+  options.memoryPool = rootPool_.get();
+  options.schema = schema;
+  options.serdeParameters.emplace(
+      std::string(ParquetConfig::kWriterSerdeFlattenDictionaryColumns),
+      "metadata");
+
+  for (const bool firstBatchHasDuplicates : {false, true}) {
+    SCOPED_TRACE(firstBatchHasDuplicates);
+    const std::string firstBatchSecondValue =
+        firstBatchHasDuplicates ? "alpha" : "beta";
+    const auto first = makeDictionaryColumn(
+        kBatchSize,
+        makeFlatVector<std::string>({"alpha", firstBatchSecondValue}),
+        [](auto row) { return row % 2; });
+    const auto second = makeDictionaryColumn(
+        kBatchSize,
+        makeFlatVector<std::string>({"gamma", "delta"}),
+        [](auto row) { return row % 2; });
+    ASSERT_EQ(first->encoding(), VectorEncoding::Simple::DICTIONARY);
+    ASSERT_EQ(second->encoding(), VectorEncoding::Simple::DICTIONARY);
+
+    auto* sink = write(
+        {makeRowVector({"metadata"}, {first}),
+         makeRowVector({"metadata"}, {second})},
+        options,
+        ParquetWriterOptions{});
+    const auto header = readPageHeader(sink, 0);
+    ASSERT_EQ(*header.type(), thrift::PageType::DATA_PAGE);
+    EXPECT_EQ(
+        *header.data_page_header()->encoding(),
+        thrift::Encoding::RLE_DICTIONARY);
+    // Both batches fit on this page. A fallback between batches would flush it.
+    EXPECT_EQ(*header.data_page_header()->num_values(), 2 * kBatchSize);
+
+    auto reader = createReaderInMemory(*sink);
+    ASSERT_EQ(reader->numberOfRows(), 2 * kBatchSize);
+    const auto expected = makeRowVector(
+        {"metadata"},
+        {makeFlatVector<std::string>(2 * kBatchSize, [&](auto row) {
+          if (row < kBatchSize) {
+            return row % 2 == 0 ? "alpha" : firstBatchSecondValue;
+          }
+          return row % 2 == 0 ? std::string("gamma") : std::string("delta");
+        })});
+    auto rowReader = createRowReaderFromReader(*reader, schema);
+    assertReadWithReaderAndExpected(schema, *rowReader, expected, *leafPool_);
+  }
+}
+
 TEST_F(ParquetWriterTest, dictionaryEncodingWithDictionaryPageSize) {
   constexpr int64_t kRows = 10'000;
   const auto data = makeSmallintTestData(kRows);
