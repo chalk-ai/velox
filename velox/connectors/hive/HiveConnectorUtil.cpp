@@ -28,6 +28,7 @@
 #include "velox/expression/ExprConstants.h"
 #include "velox/expression/ExprToSubfieldFilter.h"
 #include "velox/expression/FieldReference.h"
+#include "velox/expression/VectorFunction.h"
 
 namespace facebook::velox::connector::hive {
 namespace {
@@ -876,20 +877,6 @@ core::TypedExprPtr extractFiltersFromRemainingFilter(
 
 namespace {
 
-// True if evaluating 'expr' reads a column or a lambda argument.
-bool readsInput(const core::TypedExprPtr& expr) {
-  if (expr->isFieldAccessKind() || expr->isInputKind() ||
-      expr->isLambdaKind() || expr->isDereferenceKind()) {
-    return true;
-  }
-  for (const auto& input : expr->inputs()) {
-    if (readsInput(input)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // Returns the value of a non-null boolean literal.
 std::optional<bool> booleanLiteral(const core::TypedExprPtr& expr) {
   if (!expr->isConstantKind() || expr->type()->kind() != TypeKind::BOOLEAN) {
@@ -957,30 +944,86 @@ core::TypedExprPtr simplifyConjunct(
   return replaceInputs(call, std::move(kept));
 }
 
-} // namespace
+// What a caller needs to know about a subexpression to decide whether to
+// replace it by its value.
+struct ExprTraits {
+  // Evaluating it reads a column or a lambda argument.
+  bool readsInput{false};
+  // It reads no input and calls a function registered as queryConstant. Only
+  // such a subexpression is compiled, so a filter with none costs one walk.
+  bool callsQueryConstant{false};
+};
 
+// Simple functions have no queryConstant metadata, so only the vector function
+// registry is consulted. An unknown name is left alone.
+bool isQueryConstantFunction(const std::string& name) {
+  const auto metadata = exec::getVectorFunctionMetadata(name);
+  return metadata.has_value() && metadata->queryConstant;
+}
+
+// Folds the subexpressions of 'expr' that read no input, where 'expr' itself
+// does. An 'expr' that reads no input is returned unchanged with its traits,
+// so that the largest such subexpression is evaluated once, by the caller.
 core::TypedExprPtr foldQueryConstants(
     const core::TypedExprPtr& expr,
-    core::ExpressionEvaluator* evaluator) {
-  if (expr == nullptr || expr->inputs().empty() ||
-      !(expr->isCallKind() || expr->isCastKind())) {
+    core::ExpressionEvaluator* evaluator,
+    ExprTraits& traits) {
+  if (expr->isConstantKind()) {
     return expr;
   }
-  if (!readsInput(expr)) {
-    auto value = tryEvaluateQueryConstant(expr, evaluator);
-    return value ? value : expr;
+  if (!(expr->isCallKind() || expr->isCastKind())) {
+    // Columns, lambdas and dereferences read input. The remaining kinds are
+    // not folded, which treating them as reading input also ensures.
+    traits.readsInput = true;
+    return expr;
   }
 
+  const auto& original = expr->inputs();
+  // Allocated when the first input changes.
   std::vector<core::TypedExprPtr> inputs;
-  inputs.reserve(expr->inputs().size());
-  bool changed = false;
-  for (const auto& input : expr->inputs()) {
-    inputs.push_back(foldQueryConstants(input, evaluator));
-    changed |= inputs.back() != input;
+  // The inputs that read no input and call a query constant. Allocated when
+  // the first one is found.
+  std::vector<bool> inputCallsQueryConstant;
+  for (size_t i = 0; i < original.size(); ++i) {
+    ExprTraits inputTraits;
+    auto folded = foldQueryConstants(original[i], evaluator, inputTraits);
+    traits.readsInput |= inputTraits.readsInput;
+    if (inputTraits.callsQueryConstant) {
+      inputCallsQueryConstant.resize(original.size());
+      inputCallsQueryConstant[i] = true;
+    }
+    if (folded != original[i]) {
+      if (inputs.empty()) {
+        inputs = original;
+      }
+      inputs[i] = std::move(folded);
+    }
   }
-  if (!changed) {
+
+  if (!traits.readsInput) {
+    traits.callsQueryConstant = !inputCallsQueryConstant.empty() ||
+        (expr->isCallKind() &&
+         isQueryConstantFunction(
+             expr->asUnchecked<core::CallTypedExpr>()->name()));
     return expr;
   }
+
+  // 'expr' reads input, so each such input is a largest subexpression that
+  // does not, and is evaluated here.
+  for (size_t i = 0; i < inputCallsQueryConstant.size(); ++i) {
+    if (inputCallsQueryConstant[i]) {
+      if (auto value = tryEvaluateQueryConstant(original[i], evaluator)) {
+        if (inputs.empty()) {
+          inputs = original;
+        }
+        inputs[i] = std::move(value);
+      }
+    }
+  }
+  if (inputs.empty()) {
+    return expr;
+  }
+
   if (auto* cast = dynamic_cast<const core::CastTypedExpr*>(expr.get())) {
     return std::make_shared<core::CastTypedExpr>(
         cast->type(), inputs[0], cast->isTryCast());
@@ -993,6 +1036,24 @@ core::TypedExprPtr foldQueryConstants(
     return simplifyConjunct(call, std::move(inputs), /*absorbing=*/true);
   }
   return replaceInputs(call, std::move(inputs));
+}
+
+} // namespace
+
+core::TypedExprPtr foldQueryConstants(
+    const core::TypedExprPtr& expr,
+    core::ExpressionEvaluator* evaluator) {
+  if (expr == nullptr) {
+    return expr;
+  }
+  ExprTraits traits;
+  auto folded = foldQueryConstants(expr, evaluator, traits);
+  if (!traits.readsInput && traits.callsQueryConstant) {
+    if (auto value = tryEvaluateQueryConstant(expr, evaluator)) {
+      return value;
+    }
+  }
+  return folded;
 }
 
 core::TypedExprPtr extractFiltersFromRemainingFilter(
