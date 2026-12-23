@@ -1120,18 +1120,31 @@ void Driver::close() {
   if (!isOnThread() && !isTerminated()) {
     LOG(FATAL) << "Driver::close is only allowed from the Driver's thread";
   }
-  closeOperators();
-  updateStats();
-  closed_ = true;
+  closeAndPublishStats(/*closedByTask=*/false);
   Task::removeDriver(ctx_->task, this);
 }
 
 void Driver::closeByTask() {
   VELOX_CHECK(isOnThread());
   VELOX_CHECK(isTerminated());
-  updateOperatorBlockingStats();
-  closeOperators();
-  updateStats();
+  closeAndPublishStats(/*closedByTask=*/true);
+}
+
+void Driver::closeAndPublishStats(bool closedByTask) {
+  try {
+    if (closedByTask) {
+      updateOperatorBlockingStats();
+    }
+    closeOperators();
+    updateStats();
+  } catch (...) {
+    task()->setFinalDriverStatsError(std::current_exception());
+    if (!task()->isFinished()) {
+      throw;
+    }
+    // The verdict is already final. The summary future carries the error,
+    // so both close paths can continue with task cleanup.
+  }
   closed_ = true;
 }
 

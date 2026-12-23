@@ -262,12 +262,15 @@ struct IPPrefixCollapseFunction {
       return 0;
     }
 
-    // Work with the absolute value of the number
-    uint128_t abs_num =
-        (num < 0) ? static_cast<uint128_t>(-num) : static_cast<uint128_t>(num);
+    // Convert to unsigned before negating to handle int128_t's minimum value.
+    const auto unsignedNum = static_cast<uint128_t>(num);
+    const auto absoluteNum = num < 0 ? uint128_t{0} - unsignedNum : unsignedNum;
 
-    // Find the position of the highest bit using logarithm (base 2)
-    return static_cast<int64_t>(std::log2(abs_num)) + 1;
+    const auto high = static_cast<uint64_t>(absoluteNum >> 64);
+    if (high != 0) {
+      return 128 - __builtin_clzll(high);
+    }
+    return 64 - __builtin_clzll(static_cast<uint64_t>(absoluteNum));
   }
 
   FOLLY_ALWAYS_INLINE static int64_t getLowestSetBit(int128_t x) {

@@ -18,23 +18,32 @@
 #include "velox/common/encode/Coding.h"
 #include "velox/type/HugeInt.h"
 
+#include <array>
+#include <limits>
+
 namespace facebook::velox::encode::test {
 
 class ZigZagTest : public ::testing::Test {};
 
-TEST_F(ZigZagTest, hugeInt) {
-  auto assertZigZag = [](int128_t value) {
-    auto encoded = ZigZag::encodeInt128(value);
-    auto decoded = ZigZag::decode(encoded);
-    EXPECT_EQ(value, decoded);
-  };
+namespace {
 
-  assertZigZag(0);
-  assertZigZag(HugeInt::parse("1234567890123456789"));
-  assertZigZag(HugeInt::parse("-1234567890123456789"));
-  assertZigZag(HugeInt::parse(std::string(38, '9')));
-  assertZigZag(std::numeric_limits<__int128_t>::max());
-  assertZigZag(std::numeric_limits<__int128_t>::min());
+const std::array<int128_t, 7> kInt128Values = {
+    0,
+    1,
+    -1,
+    std::numeric_limits<int128_t>::min(),
+    std::numeric_limits<int128_t>::max(),
+    int128_t{1} << 100,
+    -(int128_t{1} << 100) + 123,
+};
+
+} // namespace
+
+TEST_F(ZigZagTest, hugeInt) {
+  for (const auto value : kInt128Values) {
+    auto encoded = ZigZag::encodeInt128(value);
+    EXPECT_EQ(value, ZigZag::decodeInt128(encoded));
+  }
 }
 
 } // namespace facebook::velox::encode::test

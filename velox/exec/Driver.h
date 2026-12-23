@@ -614,6 +614,8 @@ class Driver : public std::enable_shared_from_this<Driver> {
       std::shared_ptr<BlockingState>& blockingState,
       RowVectorPtr& result);
 
+  void closeAndPublishStats(bool closedByTask);
+
   void updateStats();
 
   /// Records operator blocked time ins case the driver was off the thrread and

@@ -602,11 +602,14 @@ struct ToBaseFunction {
       result.resize(1);
       result.data()[0] = '0';
     } else {
-      B runningValue = value < 0 ? -1 * value : value;
-      B remainder;
+      uint128_t runningValue = value < 0
+          ? uint128_t{0} - static_cast<uint128_t>(value)
+          : static_cast<uint128_t>(value);
       char* resultPtr;
-      int128_t resultSize =
-          (int128_t)std::floor(std::log(runningValue) / std::log(radix)) + 1;
+      size_t resultSize = 0;
+      for (auto remaining = runningValue; remaining > 0; remaining /= radix) {
+        ++resultSize;
+      }
       if (value < 0) {
         resultSize += 1;
         result.resize(resultSize);
@@ -618,8 +621,8 @@ struct ToBaseFunction {
       }
       int64_t index = resultSize;
       while (runningValue > 0) {
-        remainder = runningValue % radix;
-        resultPtr[--index] = digits[remainder];
+        const auto remainder = runningValue % radix;
+        resultPtr[--index] = digits[static_cast<size_t>(remainder)];
         runningValue /= radix;
       }
     }

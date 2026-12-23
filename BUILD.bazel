@@ -2,6 +2,7 @@ load("@fbthrift//:thrift_codegen.bzl", "fbthrift_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_cuda//cuda:defs.bzl", "cuda_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -92,6 +93,7 @@ cc_library(
         ":vector",
         "@arrow//cpp:util",
         "@folly//folly:random",
+        "@folly//folly/hash",
     ],
 )
 
@@ -359,6 +361,7 @@ cc_library(
         "@folly//folly:random",
         "@folly//folly/executors:cpu_thread_pool_executor",
         "@folly//folly/executors:io_thread_pool_executor",
+        "@folly//folly/hash",
         "@folly//folly/futures:core",
         "@folly//folly/init",
         "@folly//folly/io:iobuf",
@@ -813,6 +816,43 @@ cc_library(
         "velox/vector/tests/ToStringUtilityTest.cpp",
     ]
 ]
+
+cc_test(
+    name = "velox_common_fuzzer_tests_FuzzerInt128CompatibilityTest",
+    srcs = ["velox/common/fuzzer/tests/FuzzerInt128CompatibilityTest.cpp"],
+    deps = [
+        ":base",
+        ":velox",
+        "@fmt",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "velox_type_tests_VariantInt128SerializationTest",
+    srcs = ["velox/type/tests/VariantInt128SerializationTest.cpp"],
+    deps = [
+        ":base",
+        "@folly//folly/json:dynamic",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "velox_dwio_parquet_tests_reader_RleBpDataDecoderInt128Test",
+    srcs = [
+        "velox/dwio/parquet/tests/reader/RleBpDataDecoderInt128Test.cpp",
+    ],
+    deps = [
+        ":base",
+        ":engine",
+        ":vector",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
 
 [
     cc_test(
@@ -2239,19 +2279,24 @@ cc_library(
 cc_library(
     name = "parse_parser",
     srcs = [
+        "velox/duckdb/conversion/DuckConversion.cpp",
+        "velox/duckdb/conversion/DuckParser.cpp",
         "velox/parse/ExpressionsParser.cpp",
         "velox/parse/QueryPlanner.cpp",
     ],
     hdrs = [
-        "velox/parse/DuckLogicalOperator.h",
+        "velox/duckdb/conversion/DuckConversion.h",
+        "velox/duckdb/conversion/DuckParser.h",
         "velox/parse/ExpressionsParser.h",
         "velox/parse/QueryPlanner.h",
     ],
     strip_include_prefix = ".",
     deps = [
+        ":base",
         ":engine",
         ":velox",
         "@duckdb",
+        "@fmt",
     ],
 )
 
@@ -2522,6 +2567,145 @@ cc_library(
 #     "velox/experimental/cudf/expression/SubfieldFiltersToAst.cpp",
 #     "velox/experimental/cudf/vector/CudfVector.cpp",
 # ]
+
+CUDF_CPP_SRCS = [
+    "velox/experimental/cudf/connectors/hive/CudfHiveConfig.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfHiveConnector.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfHiveConnectorSplit.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfHiveDataSink.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfHiveDataSource.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfHiveTableHandle.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfSplitReader.cpp",
+    "velox/experimental/cudf/connectors/hive/CudfSplitReaderHelpers.cpp",
+    "velox/experimental/cudf/connectors/hive/iceberg/CudfDeletionVectorReader.cpp",
+    "velox/experimental/cudf/connectors/hive/iceberg/CudfEqualityDeleteFileReader.cpp",
+    "velox/experimental/cudf/connectors/hive/iceberg/CudfIcebergConnector.cpp",
+    "velox/experimental/cudf/connectors/hive/iceberg/CudfIcebergDataSource.cpp",
+    "velox/experimental/cudf/connectors/hive/iceberg/CudfIcebergSplitReader.cpp",
+    "velox/experimental/cudf/exec/AggregationRegistry.cpp",
+    "velox/experimental/cudf/exec/CudfAggregation.cpp",
+    "velox/experimental/cudf/exec/CudfAssignUniqueId.cpp",
+    "velox/experimental/cudf/exec/CudfBatchConcat.cpp",
+    "velox/experimental/cudf/exec/CudfConversion.cpp",
+    "velox/experimental/cudf/exec/CudfDistinct.cpp",
+    "velox/experimental/cudf/exec/CudfEnforceSingleRow.cpp",
+    "velox/experimental/cudf/exec/CudfFilterProject.cpp",
+    "velox/experimental/cudf/exec/CudfGroupId.cpp",
+    "velox/experimental/cudf/exec/CudfGroupby.cpp",
+    "velox/experimental/cudf/exec/CudfHashJoin.cpp",
+    "velox/experimental/cudf/exec/CudfLimit.cpp",
+    "velox/experimental/cudf/exec/CudfLocalPartition.cpp",
+    "velox/experimental/cudf/exec/CudfMarkDistinct.cpp",
+    "velox/experimental/cudf/exec/CudfNestedLoopJoin.cpp",
+    "velox/experimental/cudf/exec/CudfOrderBy.cpp",
+    "velox/experimental/cudf/exec/CudfReduce.cpp",
+    "velox/experimental/cudf/exec/CudfTopN.cpp",
+    "velox/experimental/cudf/exec/CudfWindow.cpp",
+    "velox/experimental/cudf/exec/DebugUtil.cpp",
+    "velox/experimental/cudf/exec/DecimalAggregationHostOps.cpp",
+    "velox/experimental/cudf/exec/DecimalAggregationState.cpp",
+    "velox/experimental/cudf/exec/GpuResources.cpp",
+    "velox/experimental/cudf/exec/OperatorAdapters.cpp",
+    "velox/experimental/cudf/exec/PrestoAggregateFunctions.cpp",
+    "velox/experimental/cudf/exec/SparkAggregateFunctions.cpp",
+    "velox/experimental/cudf/exec/ToCudf.cpp",
+    "velox/experimental/cudf/exec/Utilities.cpp",
+    "velox/experimental/cudf/exec/VeloxCudfInterop.cpp",
+    "velox/experimental/cudf/expression/ArrayAccessFunctions.cpp",
+    "velox/experimental/cudf/expression/AstExpression.cpp",
+    "velox/experimental/cudf/expression/CommonFunctions.cpp",
+    "velox/experimental/cudf/expression/DecimalExpressionKernels.cpp",
+    "velox/experimental/cudf/expression/ExpressionEvaluator.cpp",
+    "velox/experimental/cudf/expression/JitExpression.cpp",
+    "velox/experimental/cudf/expression/PrestoFunctions.cpp",
+    "velox/experimental/cudf/expression/SparkFunctions.cpp",
+    "velox/experimental/cudf/expression/SubfieldFiltersToAst.cpp",
+    "velox/experimental/cudf/expression/prestosql/DatePlusIntervalFunction.cpp",
+    "velox/experimental/cudf/expression/sparksql/DateAddFunction.cpp",
+    "velox/experimental/cudf/expression/sparksql/HashFunction.cpp",
+    "velox/experimental/cudf/vector/CudfVector.cpp",
+]
+
+CUDF_CUDA_SRCS = [
+    "velox/experimental/cudf/connectors/hive/iceberg/CudfIcebergDeletionHelpers.cu",
+    "velox/experimental/cudf/exec/DecimalAggregationDevice.cu",
+    "velox/experimental/cudf/expression/DecimalExpressionKernelsGpu.cu",
+]
+
+cuda_library(
+    name = "velox_cudf_device",
+    srcs = CUDF_CUDA_SRCS,
+    hdrs = glob(["velox/experimental/cudf/**/*.h"]),
+    copts = [
+        "--expt-extended-lambda",
+        "--expt-relaxed-constexpr",
+    ],
+    features = [
+        "-layering_check",
+        "-parse_headers",
+    ],
+    host_copts = [
+        "-std=gnu++20",
+        "-Wno-deprecated-declarations",
+        "-Wno-missing-field-initializers",
+        "-Wno-nullability-completeness",
+        "-Wno-unknown-pragmas",
+    ],
+    tags = [
+        "no-dwyu",
+        "no-lint",
+    ],
+    deps = [
+        ":engine",
+        "@cudf//:cudf",
+    ],
+)
+
+cc_library(
+    name = "velox_cudf",
+    srcs = CUDF_CPP_SRCS,
+    hdrs = glob(["velox/experimental/cudf/**/*.h"]),
+    copts = [
+        "-std=gnu++20",
+        "-Wno-deprecated-declarations",
+        "-Wno-missing-field-initializers",
+        "-Wno-nullability-completeness",
+        "-Wno-unknown-pragmas",
+    ],
+    features = [
+        "-layering_check",
+        "-parse_headers",
+    ],
+    strip_include_prefix = ".",
+    tags = [
+        "no-dwyu",
+        "no-lint",
+    ],
+    deps = [
+        ":engine",
+        ":velox_cudf_device",
+        "@arrow",
+        "@boost.lexical_cast",
+        "@boost.uuid",
+        "@cudf//:cudf",
+        "@fmt",
+        "@folly//folly:benchmark",
+        "@folly//folly:conv",
+        "@folly//folly:executor",
+        "@folly//folly:random",
+        "@folly//folly:scope_guard",
+        "@folly//folly:string",
+        "@folly//folly:unit",
+        "@folly//folly/executors:io_thread_pool_executor",
+        "@folly//folly/futures:core",
+        "@folly//folly/init",
+        "@folly//folly/lang:bits",
+        "@gflags",
+        "@glog",
+        "@re2",
+    ],
+    alwayslink = True,
+)
 
 COMPRESSION_LZ4_SRCS = [
     "velox/common/compression/HadoopCompressionFormat.cpp",
@@ -3656,6 +3840,7 @@ cc_library(
     ],
     deps = [
         ":base",
+        ":common_headers",
         ":engine",
         ":md5",
         ":parquet_thrift",
@@ -3683,8 +3868,8 @@ cc_library(
 )
 
 # Query execution, file IO and connectors. These three are mutually cyclic in
-# velox itself, so they can only move as one unit. Parsing rides along because
-# TypeResolver needs the aggregate registry.
+# velox itself, so they can only move as one unit. TypeResolver stays here for
+# the aggregate registry, but the optional SQL parser belongs to parse_parser.
 # DWYU reports the protobuf deps as unused while layering_check requires them:
 # the generated headers reach engine through arena.h and stubs/common.h.
 cc_library(
@@ -3761,8 +3946,6 @@ cc_library(
         "velox/connectors/hive/storage_adapters/http/HttpFileSystem.cpp",
         "velox/connectors/hive/storage_adapters/http/RegisterHttpFileSystem.cpp",
         "velox/connectors/hive/storage_adapters/s3fs/RegisterS3FileSystem.cpp",
-        "velox/duckdb/conversion/DuckConversion.cpp",
-        "velox/duckdb/conversion/DuckParser.cpp",
         "velox/dwio/catalog/fbhive/FileUtils.cpp",
         "velox/dwio/common/BitConcatenation.cpp",
         "velox/dwio/common/BitPackDecoder.cpp",
@@ -4124,8 +4307,6 @@ cc_library(
         "velox/connectors/hive/storage_adapters/s3fs/S3ReadFile.h",
         "velox/connectors/hive/storage_adapters/s3fs/S3Util.h",
         "velox/connectors/hive/storage_adapters/s3fs/S3WriteFile.h",
-        "velox/duckdb/conversion/DuckConversion.h",
-        "velox/duckdb/conversion/DuckParser.h",
         "velox/dwio/catalog/fbhive/FileUtils.h",
         "velox/dwio/common/Adaptor.h",
         "velox/dwio/common/Arena.h",
@@ -4326,6 +4507,7 @@ cc_library(
         "velox/dwio/parquet/writer/arrow/util/Crc32.h",
         "velox/dwio/parquet/writer/arrow/util/Hashing.h",
         "velox/dwio/parquet/writer/arrow/util/OverflowUtilInternal.h",
+        "velox/dwio/parquet/writer/arrow/util/Spaced.h",
         "velox/dwio/parquet/writer/arrow/util/VisitArrayInline.h",
         "velox/dwio/parquet/writer/arrow/util/safe-math.h",
         "velox/dwio/text/RegisterTextReader.h",
@@ -4513,7 +4695,6 @@ cc_library(
         "@azure-storage-common-cpp//:azure_storage_common_cpp",
         "@azure-storage-files-datalake-cpp//:azure_storage_files_datalake_cpp",
         "@boost.crc",
-        "@duckdb",
         "@fbthrift//:protocol",
         "@fbthrift//:runtime",
         "@fmt",
@@ -4526,6 +4707,7 @@ cc_library(
         "@folly//folly:hash",
         "@folly//folly:likely",
         "@folly//folly:optional",
+        "@folly//folly:operation_cancelled",
         "@folly//folly:portability",
         "@folly//folly:random",
         "@folly//folly:range",

@@ -282,6 +282,10 @@ class ZigZag {
     return (static_cast<__uint128_t>(val) << 1) ^ (val >> 127);
   }
 
+  static __int128_t decodeInt128(__uint128_t val) {
+    return static_cast<__int128_t>((val >> 1) ^ -(val & 1));
+  }
+
   template <typename U, typename T = typename std::make_signed<U>::type>
   static T decode(U val) {
     return static_cast<T>((val >> 1) ^ -(val & 1));

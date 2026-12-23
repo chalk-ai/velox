@@ -26,6 +26,7 @@
 
 #include <cudf/copying.hpp>
 #include <cudf/partitioning.hpp>
+#include <folly/String.h>
 
 #include <limits>
 
@@ -55,6 +56,10 @@ bool CudfLocalPartition::shouldReplace(
           exec::RoundRobinPartitionFunctionSpec,
           core::GatherPartitionFunctionSpec>(
           &planNode->partitionFunctionSpec())) {
+    return true;
+  }
+  if (planNode->partitionFunctionSpec().serialize()["name"].asString() ==
+      "ValuePartitionFuncSpec") {
     return true;
   }
   std::string spec = planNode->partitionFunctionSpec().toString();
@@ -98,6 +103,7 @@ CudfLocalPartition::CudfLocalPartition(
   std::string spec = planNode->partitionFunctionSpec().toString();
   auto* hashFunctionSpec = dynamic_cast<const exec::HashPartitionFunctionSpec*>(
       &planNode->partitionFunctionSpec());
+  const auto partitionSpec = planNode->partitionFunctionSpec().serialize();
 
   // Only parse keys if it's a hash function
   if (hashFunctionSpec) {
@@ -128,6 +134,14 @@ CudfLocalPartition::CudfLocalPartition(
         auto fieldIndex = rowType->getChildIdx(trimmedKey);
         partitionKeyIndices_.push_back(fieldIndex);
       }
+    }
+    partitionFunctionType_ = PartitionFunctionType::kHash;
+  } else if (partitionSpec["name"].asString() == "ValuePartitionFuncSpec") {
+    std::vector<std::string> indices;
+    folly::split(
+        ',', partitionSpec["partition_col_idxs"].asString(), indices);
+    for (const auto& index : indices) {
+      partitionKeyIndices_.push_back(folly::to<column_index_t>(index));
     }
     partitionFunctionType_ = PartitionFunctionType::kHash;
   } else if (

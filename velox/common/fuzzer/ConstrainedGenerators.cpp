@@ -636,7 +636,7 @@ std::string CastVarcharInputGenerator::generateValidPrimitiveAsString() {
     case TypeKind::BIGINT:
       return std::to_string(rand<int64_t>(rng_, INT64_MIN, INT64_MAX));
     case TypeKind::HUGEINT:
-      return std::to_string(rand<int128_t>(rng_, INT64_MIN, INT64_MAX));
+      return fmt::format("{}", rand<int128_t>(rng_, INT64_MIN, INT64_MAX));
     // Maximum precision number before it starts formatting it as 1.0E7. Once it
     // does so Java and C++ begin handling rounding differently leading to test
     // failures due to imprecision.

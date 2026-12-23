@@ -60,6 +60,23 @@ TEST_F(NoisySumGaussianAggregationTest, simpleTestNoNoise) {
       {vectors}, {}, {"noisy_sum_gaussian(c2, 0)"}, {expectedResult});
 }
 
+TEST_F(NoisySumGaussianAggregationTest, ignoresFloatingNaN) {
+  auto floatingInput = makeRowVector({makeFlatVector<double>(
+      {1.0, std::numeric_limits<double>::quiet_NaN(), 2.0})});
+  testAggregations(
+      {floatingInput},
+      {},
+      {"noisy_sum_gaussian(c0, 0.0)"},
+      {makeRowVector({makeConstant(3.0, 1)})});
+
+  auto integralInput = makeRowVector({makeFlatVector<int64_t>({1, -2, 3})});
+  testAggregations(
+      {integralInput},
+      {},
+      {"noisy_sum_gaussian(c0, 0.0)"},
+      {makeRowVector({makeConstant(2.0, 1)})});
+}
+
 // Test cases where the noise scale is invalid.
 TEST_F(NoisySumGaussianAggregationTest, inValidNoise) {
   auto vectors = makeVectors(doubleRowType_, 10, 5);

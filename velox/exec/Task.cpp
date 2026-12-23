@@ -1750,6 +1750,7 @@ std::vector<std::shared_ptr<Driver>> Task::createDriversLocked(
     bridgeEntry.second->start();
   }
 
+  numDriversAwaitingStats_ += drivers.size();
   return drivers;
 }
 
@@ -3091,9 +3092,32 @@ void Task::addOperatorStats(OperatorStats& stats) {
 }
 
 void Task::addDriverStats(int pipelineId, DriverStats stats) {
-  std::lock_guard<std::timed_mutex> l(mutex_);
-  VELOX_CHECK(0 <= pipelineId && pipelineId < taskStats_.pipelineStats.size());
-  taskStats_.pipelineStats[pipelineId].driverStats.push_back(std::move(stats));
+  EventCompletionNotifier notifier;
+  {
+    std::lock_guard<std::timed_mutex> l(mutex_);
+    VELOX_CHECK(0 <= pipelineId && pipelineId < taskStats_.pipelineStats.size());
+    taskStats_.pipelineStats[pipelineId].driverStats.push_back(std::move(stats));
+    // Both driver close paths call this once, after publishing operator stats.
+    VELOX_DCHECK_GT(numDriversAwaitingStats_, 0);
+    if (--numDriversAwaitingStats_ == 0) {
+      notifier.activate(std::move(finalDriverStatsPromises_));
+    }
+  }
+}
+
+void Task::setFinalDriverStatsError(const std::exception_ptr& error) {
+  std::vector<ContinuePromise> promises;
+  {
+    std::lock_guard<std::timed_mutex> l(mutex_);
+    if (finalDriverStatsError_ != nullptr) {
+      return;
+    }
+    finalDriverStatsError_ = error;
+    promises.swap(finalDriverStatsPromises_);
+  }
+  for (auto& promise : promises) {
+    promise.setException(folly::exception_wrapper{error});
+  }
 }
 
 void Task::initDriverLifecycleStatsLocked() {
@@ -3136,10 +3160,13 @@ TaskStats Task::taskStats() const {
 
   taskStats.numTotalDrivers = drivers_.size();
 
-  // Add stats of the drivers (their operators) that are still running.
+  // A driver can remain in its slot after publishing final stats. Once all
+  // publications are in, sampling those slots would add operator pool stats
+  // a second time because Operator::stats() reads the pool anew.
+  const bool driverStatsPublished =
+      isFinishedLocked() && numDriversAwaitingStats_ == 0;
   for (const auto& driver : drivers_) {
-    // Driver can be null.
-    if (driver == nullptr) {
+    if (driver == nullptr || driverStatsPublished) {
       ++taskStats.numCompletedDrivers;
       continue;
     }
@@ -3380,6 +3407,24 @@ ContinueFuture Task::taskCompletionFuture() {
   auto [promise, future] = makeVeloxContinuePromiseContract(
       fmt::format("Task::taskCompletionFuture {}", taskId_));
   taskCompletionPromises_.emplace_back(std::move(promise));
+  return std::move(future);
+}
+
+ContinueFuture Task::finalDriverStatsFuture() {
+  std::lock_guard<std::timed_mutex> l(mutex_);
+  // Terminal success prevents any further driver creation. Checking publication
+  // and registering the waiter under the same lock prevents lost wakeups.
+  VELOX_CHECK(isFinishedLocked());
+  if (finalDriverStatsError_ != nullptr) {
+    return folly::makeSemiFuture<folly::Unit>(
+        folly::exception_wrapper{finalDriverStatsError_});
+  }
+  if (numDriversAwaitingStats_ == 0) {
+    return ContinueFuture();
+  }
+  auto [promise, future] = makeVeloxContinuePromiseContract(
+      fmt::format("Task::finalDriverStatsFuture {}", taskId_));
+  finalDriverStatsPromises_.emplace_back(std::move(promise));
   return std::move(future);
 }
 

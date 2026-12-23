@@ -18,6 +18,7 @@
 
 #include <boost/random/uniform_int_distribution.hpp>
 #include <fmt/format.h>
+#include <folly/hash/Hash.h>
 #include <codecvt>
 #include <locale>
 
@@ -309,9 +310,13 @@ AbstractInputGeneratorPtr maybeGetCustomTypeInputGenerator(
 template <TypeKind kind>
 VectorPtr extractDistinctKeys(VectorPtr allKeys, memory::MemoryPool* pool) {
   using TCpp = typename TypeTraits<kind>::NativeType;
+  using Hash = std::conditional_t<
+      std::is_same_v<TCpp, int128_t> || std::is_same_v<TCpp, uint128_t>,
+      folly::hasher<TCpp>,
+      std::hash<TCpp>>;
 
   std::vector<TCpp> distinctKeys;
-  std::unordered_set<TCpp> keySet;
+  std::unordered_set<TCpp, Hash> keySet;
   auto flatKeys = allKeys->asFlatVector<TCpp>();
   auto result = BaseVector::create<FlatVector<TCpp>>(
       allKeys->type(), allKeys->size(), pool);

@@ -32,7 +32,7 @@
 
 #include <cuda_runtime.h>
 
-#include <common/base/Exceptions.h>
+#include "velox/common/base/Exceptions.h"
 
 #include <cstdlib>
 #include <string_view>

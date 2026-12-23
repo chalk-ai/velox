@@ -352,6 +352,10 @@ class Task : public std::enable_shared_from_this<Task> {
   /// immediately realized.
   ContinueFuture taskCompletionFuture();
 
+  /// After observing kFinished, wait until every created driver has published
+  /// its final statistics. A failure during driver close fails this future.
+  ContinueFuture finalDriverStatsFuture();
+
   /// Returns a future which is realized when the task has been deleted, and all
   /// the background activities have finished at that point.
   ContinueFuture taskDeletionFuture();
@@ -706,6 +710,9 @@ class Task : public std::enable_shared_from_this<Task> {
 
   /// Adds per driver statistics.  Called from Drivers upon their closure.
   void addDriverStats(int pipelineId, DriverStats stats);
+
+  /// Reports a driver close that failed before it could publish final stats.
+  void setFinalDriverStatsError(const std::exception_ptr& error);
 
   /// Accumulates driver lifecycle timing (queued, on-thread, blocked) for gap
   /// analysis. Same-index drivers across split groups are summed together.
@@ -1576,6 +1583,12 @@ class Task : public std::enable_shared_from_this<Task> {
 
   // Promises that are fulfilled when the task is completed (terminated).
   std::vector<ContinuePromise> taskCompletionPromises_;
+
+  // Protected by mutex_. Counts instantiated drivers until their final stats
+  // are published, including drivers detached from drivers_ for closeByTask.
+  size_t numDriversAwaitingStats_{0};
+  std::vector<ContinuePromise> finalDriverStatsPromises_;
+  std::exception_ptr finalDriverStatsError_;
 
   // Promises that are fulfilled when the task is destroyed.
   std::vector<ContinuePromise> taskDeletionPromises_;
