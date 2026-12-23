@@ -2466,6 +2466,49 @@ TEST_F(ParquetReaderTest, readTimeWithMultipleColumns) {
       rowType, *readerBundle.rowReader, data, *leafPool_);
 }
 
+TEST_F(ParquetReaderTest, releaseDictionaryScratch) {
+  dwio::common::WriterOptions options;
+  options.compressionKind = common::CompressionKind_ZSTD;
+  ParquetWriterOptions parquetOptions;
+  parquetOptions.enableDictionary = true;
+  parquetOptions.dictionaryPageSizeLimit = 4 << 20;
+  parquetOptions.dataPageSize = 4096;
+
+  auto check = [&](const RowVectorPtr& data, int64_t pageBytes) {
+    SCOPED_TRACE(data->type()->toString());
+    auto* sink = write(data, options, parquetOptions);
+    auto reader = createReaderInMemory(*sink);
+    ASSERT_TRUE(reader->fileMetaData()
+                    .rowGroup(0)
+                    .columnChunk(0)
+                    .hasDictionaryPageOffset());
+    auto rowReader = createRowReaderFromReader(*reader, data->rowType());
+    auto result = BaseVector::create(data->type(), 0, leafPool_.get());
+    const auto before = leafPool_->usedBytes();
+    ASSERT_EQ(rowReader->next(64, result), 64);
+    for (auto i = 0; i < 64; ++i) {
+      ASSERT_TRUE(data->equalValueAt(result.get(), i, i));
+    }
+    // Allow space for I/O, the first data page and StringViews, but not a
+    // second copy of the uncompressed dictionary.
+    const auto retained = leafPool_->usedBytes() - before;
+    EXPECT_GE(retained, pageBytes);
+    EXPECT_LT(retained, 2 * pageBytes);
+  };
+
+  constexpr int64_t kRows = 120'000;
+  check(
+      makeRowVector({makeFlatVector<int64_t>(kRows, [](auto i) { return i; })}),
+      kRows * sizeof(int64_t));
+  // Six decimal digits plus a prefix force out-of-line StringViews.
+  constexpr int64_t kStrings = 30'000;
+  check(
+      makeRowVector({makeFlatVector<std::string>(kStrings, [](auto i) {
+        return std::string(54, 'x') + std::to_string(100000 + i);
+      })}),
+      kStrings * (sizeof(int32_t) + 60));
+}
+
 // Verifies that when the footer size exceeds the configured threshold, memory
 // for the deserialized Thrift footer is reported to the pool when the row
 // reader is created and released when the reader is destroyed.
