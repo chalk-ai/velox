@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
+#include <functional>
+#include <type_traits>
+
 #include "folly/container/F14Map.h"
+#include "folly/hash/Hash.h"
 
 #include "velox/exec/AddressableNonNullValueList.h"
 #include "velox/exec/SimpleAggregateAdapter.h"
@@ -30,7 +34,10 @@ namespace {
 // Mode aggregate function for scalar types.
 template <
     typename T,
-    typename Hash = std::hash<T>,
+    typename Hash = std::conditional_t<
+        std::is_same_v<T, int128_t> || std::is_same_v<T, uint128_t>,
+        folly::hasher<T>,
+        std::hash<T>>,
     typename EqualTo = std::equal_to<T>>
 class ModeAggregate {
  public:

@@ -13,7 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <functional>
+#include <type_traits>
+
 #include "folly/container/F14Map.h"
+#include "folly/hash/Hash.h"
 
 #include "velox/common/base/Exceptions.h"
 #include "velox/common/memory/HashStringAllocator.h"
@@ -29,7 +33,10 @@ namespace {
 
 template <
     typename T,
-    typename Hash = std::hash<T>,
+    typename Hash = std::conditional_t<
+        std::is_same_v<T, int128_t> || std::is_same_v<T, uint128_t>,
+        folly::hasher<T>,
+        std::hash<T>>,
     typename EqualTo = std::equal_to<T>>
 struct Accumulator {
   using ValueMap = folly::F14FastMap<

@@ -19,6 +19,7 @@
 #include <boost/lexical_cast.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
+#include <folly/Conv.h>
 #include <folly/json.h>
 #include <memory>
 #include <string>
@@ -60,6 +61,14 @@ folly::dynamic extractPartitionValue(
     vector_size_t row) {
   using T = typename TypeTraits<Kind>::NativeType;
   return child->asChecked<SimpleVector<T>>()->valueAt(row);
+}
+
+template <>
+folly::dynamic extractPartitionValue<TypeKind::HUGEINT>(
+    const VectorPtr& child,
+    vector_size_t row) {
+  const auto value = child->asChecked<SimpleVector<int128_t>>()->valueAt(row);
+  return folly::to<std::string>(value);
 }
 
 template <>

@@ -17,7 +17,10 @@
 
 #include <algorithm>
 #include <optional>
+#include <type_traits>
 #include <unordered_set>
+
+#include <folly/hash/Hash.h>
 
 #include "velox/type/Type.h"
 #include "velox/vector/SimpleVector.h"
@@ -83,7 +86,11 @@ class VectorMakerStats {
   bool isSorted{false};
 
  private:
-  std::unordered_set<T> distinctSet_;
+  using Hash = std::conditional_t<
+      std::is_same_v<T, int128_t> || std::is_same_v<T, uint128_t>,
+      folly::hasher<T>,
+      std::hash<T>>;
+  std::unordered_set<T, Hash> distinctSet_;
 };
 
 template <>

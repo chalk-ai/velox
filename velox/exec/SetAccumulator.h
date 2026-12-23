@@ -15,7 +15,11 @@
  */
 #pragma once
 
+#include <functional>
+#include <type_traits>
+
 #include <folly/container/F14Set.h>
+#include <folly/hash/Hash.h>
 #include "velox/common/memory/HashStringAllocator.h"
 #include "velox/exec/AddressableNonNullValueList.h"
 #include "velox/exec/Strings.h"
@@ -31,7 +35,10 @@ namespace detail {
 /// A separate flag tracks presence of the null value.
 template <
     typename T,
-    typename Hash = std::hash<T>,
+    typename Hash = std::conditional_t<
+        std::is_same_v<T, int128_t> || std::is_same_v<T, uint128_t>,
+        folly::hasher<T>,
+        std::hash<T>>,
     typename EqualTo = std::equal_to<T>>
 struct SetAccumulator {
   std::optional<vector_size_t> nullIndex;

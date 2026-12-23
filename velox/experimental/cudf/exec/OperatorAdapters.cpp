@@ -118,7 +118,7 @@ class TableScanAdapter : public OperatorAdapter {
   bool canRunOnGPU(
       const exec::Operator* op,
       const core::PlanNodePtr& planNode,
-      exec::DriverCtx* /*ctx*/) const override {
+      exec::DriverCtx* ctx) const override {
     auto tableScanNode =
         std::dynamic_pointer_cast<const core::TableScanNode>(planNode);
     if (!tableScanNode) {
@@ -128,7 +128,7 @@ class TableScanAdapter : public OperatorAdapter {
       return false;
     }
     auto const& connector = velox::connector::ConnectorRegistry::tryGet(
-        tableScanNode->tableHandle()->connectorId());
+        *ctx->task->queryCtx(), tableScanNode->tableHandle()->connectorId());
     auto cudfHiveConnector = std::dynamic_pointer_cast<
         facebook::velox::cudf_velox::connector::hive::CudfHiveConnector>(
         connector);

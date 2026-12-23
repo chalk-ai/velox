@@ -237,6 +237,29 @@ TEST_F(ModeAggregateTest, globalDecimal) {
   testGlobalModeWithDuck(vector2);
 }
 
+TEST_F(ModeAggregateTest, int128HashBoundaries) {
+  auto type = DECIMAL(38, 0);
+  constexpr auto kMin = std::numeric_limits<int128_t>::min();
+  constexpr auto kMax = std::numeric_limits<int128_t>::max();
+  const auto highBit = static_cast<int128_t>(uint128_t{1} << 100);
+  auto input = makeFlatVector<int128_t>(
+      {kMin, kMax, highBit, -highBit, highBit, kMin, highBit}, type);
+  auto expected = makeRowVector({makeFlatVector<int128_t>({highBit}, type)});
+  testMode("mode(c1)", {}, input, input, expected);
+
+  auto tieInput =
+      makeRowVector({makeFlatVector<int128_t>({kMin, kMax, kMin, kMax}, type)});
+  auto result = AssertQueryBuilder(
+                    PlanBuilder()
+                        .values({tieInput})
+                        .singleAggregation({}, {"mode(c0)"}, {})
+                        .planNode())
+                    .copyResults(pool());
+  const auto tieResult =
+      result->childAt(0)->asFlatVector<int128_t>()->valueAt(0);
+  EXPECT_TRUE(tieResult == kMin || tieResult == kMax);
+}
+
 TEST_F(ModeAggregateTest, globalUnknown) {
   auto vector = makeAllNullFlatVector<UnknownValue>(6);
 

@@ -749,7 +749,7 @@ folly::dynamic Variant::serialize() const {
     case TypeKind::HUGEINT: {
       // folly::dynamic has no 128-bit integer type. Serializing as a number
       // would narrow the value to int64_t and silently drop the upper 64 bits.
-      objValue = std::to_string(value<TypeKind::HUGEINT>());
+      objValue = folly::to<std::string>(value<TypeKind::HUGEINT>());
       break;
     }
     case TypeKind::BOOLEAN: {
@@ -854,8 +854,11 @@ Variant Variant::create(const folly::dynamic& variantobj) {
       return Variant::create<TypeKind::INTEGER>(obj.asInt());
     case TypeKind::BIGINT:
       return Variant::create<TypeKind::BIGINT>(obj.asInt());
-    case TypeKind::HUGEINT:
-      return Variant::create<TypeKind::HUGEINT>(HugeInt::parse(obj.asString()));
+    case TypeKind::HUGEINT: {
+      const auto value = obj.isString() ? HugeInt::parse(obj.asString())
+                                        : static_cast<int128_t>(obj.asInt());
+      return Variant::create<TypeKind::HUGEINT>(value);
+    }
     case TypeKind::BOOLEAN: {
       return Variant(obj.asBool());
     }

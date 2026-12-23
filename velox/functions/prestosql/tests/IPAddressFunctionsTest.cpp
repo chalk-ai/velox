@@ -395,6 +395,29 @@ TEST_F(IPAddressFunctionsTest, ipPrefixCollapseTest) {
         IPPREFIX());
     ::facebook::velox::test::assertEqualVectors(ret, expected);
 
+    // Exercise both signed int128 boundaries used by IPv6 addresses.
+    data = {
+        {makeIPPrefixFunc("7fff:ffff:ffff:ffff:ffff:ffff:ffff:fffe/128"),
+         makeIPPrefixFunc("7fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128")}};
+    ret = evaluate(
+        "ip_prefix_collapse(c0)",
+        makeRowVector({vectorMaker_.arrayOfRowVector(data, IPPREFIX())}));
+    expected = vectorMaker_.arrayOfRowVector(
+        std::vector<std::vector<std::optional<std::tuple<int128_t, int8_t>>>>{
+            {makeIPPrefixFunc("7fff:ffff:ffff:ffff:ffff:ffff:ffff:fffe/127")}},
+        IPPREFIX());
+    ::facebook::velox::test::assertEqualVectors(ret, expected);
+
+    data = {{makeIPPrefixFunc("8000::/128"), makeIPPrefixFunc("8000::1/128")}};
+    ret = evaluate(
+        "ip_prefix_collapse(c0)",
+        makeRowVector({vectorMaker_.arrayOfRowVector(data, IPPREFIX())}));
+    expected = vectorMaker_.arrayOfRowVector(
+        std::vector<std::vector<std::optional<std::tuple<int128_t, int8_t>>>>{
+            {makeIPPrefixFunc("8000::/127")}},
+        IPPREFIX());
+    ::facebook::velox::test::assertEqualVectors(ret, expected);
+
     data = {
         {makeIPPrefixFunc("2804:13c:4d6:e200::/56"),
          makeIPPrefixFunc("2804:13c:4d6:dd00::/56"),

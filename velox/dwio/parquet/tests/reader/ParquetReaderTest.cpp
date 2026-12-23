@@ -2472,7 +2472,7 @@ TEST_F(ParquetReaderTest, releaseDictionaryScratch) {
   ParquetWriterOptions parquetOptions;
   parquetOptions.enableDictionary = true;
   parquetOptions.dictionaryPageSizeLimit = 4 << 20;
-  parquetOptions.dataPageSize = 4096;
+  parquetOptions.dataPageSize = 4'096;
 
   auto check = [&](const RowVectorPtr& data, int64_t pageBytes) {
     SCOPED_TRACE(data->type()->toString());
@@ -2504,7 +2504,7 @@ TEST_F(ParquetReaderTest, releaseDictionaryScratch) {
   constexpr int64_t kStrings = 30'000;
   check(
       makeRowVector({makeFlatVector<std::string>(kStrings, [](auto i) {
-        return std::string(54, 'x') + std::to_string(100000 + i);
+        return std::string(54, 'x') + std::to_string(100'000 + i);
       })}),
       kStrings * (sizeof(int32_t) + 60));
 }

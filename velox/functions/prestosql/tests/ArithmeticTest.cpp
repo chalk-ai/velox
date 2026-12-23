@@ -809,6 +809,10 @@ TEST_F(ArithmeticTest, toBase) {
   EXPECT_EQ("6772", to_base(3578, 8));
   EXPECT_EQ("20a2", to_base(3578, 12));
   EXPECT_EQ("-20a2", to_base(-3578, 12));
+  EXPECT_EQ("1000000000000000", to_base(int64_t{1} << 60, 16));
+  EXPECT_EQ("-1000000000000000", to_base(-(int64_t{1} << 60), 16));
+  EXPECT_EQ(
+      std::string(63, '1'), to_base(std::numeric_limits<int64_t>::max(), 2));
 
   EXPECT_EQ(
       "-1104332401304422434310311213",

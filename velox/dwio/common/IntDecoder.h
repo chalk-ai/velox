@@ -413,7 +413,7 @@ inline cppType IntDecoder<isSigned>::readLittleEndianFromBigEndian() {
 
 template <bool isSigned>
 inline int128_t IntDecoder<isSigned>::readVsHugeInt() {
-  return ZigZag::decode<uint128_t>(readVuHugeInt());
+  return ZigZag::decodeInt128(readVuHugeInt());
 }
 
 template <bool isSigned>

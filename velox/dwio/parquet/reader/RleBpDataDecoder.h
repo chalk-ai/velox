@@ -53,8 +53,11 @@ class RleBpDataDecoder : public facebook::velox::parquet::RleBpDecoder {
 
   template <bool hasNulls, typename Visitor>
   void readWithVisitor(const uint64_t* nulls, Visitor visitor) {
-    // processRle is not implemented for signed char ColumnVisitor
-    if constexpr (!std::is_same_v<typename Visitor::DataType, signed char>) {
+    // Signed char lacks processRle, while int128 is deliberately scalar-only.
+    // Avoid instantiating the unreachable bulk path for either type.
+    if constexpr (
+        !std::is_same_v<typename Visitor::DataType, signed char> &&
+        !std::is_same_v<typename Visitor::DataType, int128_t>) {
       if (dwio::common::useFastPath<Visitor, hasNulls>(visitor)) {
         fastPath<hasNulls>(nulls, visitor);
         return;
