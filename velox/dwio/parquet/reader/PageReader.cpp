@@ -718,14 +718,6 @@ void PageReader::prepareDictionary(const PageHeader& pageHeader) {
       VELOX_UNSUPPORTED(
           "Parquet type {} not supported for dictionary", parquetType);
   }
-
-  // The dictionary owns its values and string storage. Don't retain scratch
-  // sized for a compressed dictionary page across much smaller data pages.
-  if (pageData_) {
-    pageData_ = nullptr;
-    decompressedData_.reset();
-    pageBuffer_.reset();
-  }
 }
 
 void PageReader::makeFilterCache(dwio::common::ScanState& state) {
